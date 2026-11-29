@@ -2110,7 +2110,8 @@ class ReplayCoachAppState:
         with self._lead_jobs_lock:
             self._lead_jobs[job_id] = job_rec
             self._lead_jobs_order.append(job_id)
-            while len(self._lead_jobs_order) > 16:
+            max_cached_jobs = 16
+            while len(self._lead_jobs_order) > max_cached_jobs:
                 evict = self._lead_jobs_order.pop(0)
                 self._lead_jobs.pop(evict, None)
 
@@ -2742,52 +2743,84 @@ def make_handler(app_state: ReplayCoachAppState):
 
                 cancel_event = app_state.start_new_lead_cancel_event()
                 solver = app_state._get_lead_solver()
+                import queue as _queue
+
+                sse_q: "_queue.Queue[Optional[Tuple[str, Any]]]" = _queue.Queue()
 
                 def _on_cell(cell_payload: Dict[str, Any]) -> None:
-                    if not _write_lead_sse("cell", cell_payload):
-                        cancel_event.set()
+                    if not cancel_event.is_set():
+                        sse_q.put(("cell", cell_payload))
+
+                def _run_lead_job() -> None:
+                    try:
+                        sse_q.put(("phase", {"job_id": job_id, "phase": "solving"}))
+                        result = solver.solve_90x90_matchup(
+                            trainer_1_paste=job["t1_paste"],
+                            trainer_2_paste=job["t2_paste"],
+                            config=job["config"],
+                            progress_cb=_on_cell,
+                            cancel_event=cancel_event,
+                        )
+                        sse_q.put(("phase", {"job_id": job_id, "phase": "saving"}))
+                        res_dict = result.to_dict()
+                        res_dict["job_id"] = job_id
+                        res_dict["sprites"] = job["sprites"]
+                        res_dict["t1_label"] = job["t1_label"]
+                        res_dict["t2_label"] = job["t2_label"]
+                        res_dict["t1_species"] = job["t1_species"]
+                        res_dict["t2_species"] = job["t2_species"]
+                        res_dict["engine_version"] = EQUITY_ENGINE_VERSION
+                        res_dict["from_vault"] = False
+                        try:
+                            saved_meta = app_state.ots_db.save_lead_lab_run(
+                                t1_name=job["t1_label"],
+                                t2_name=job["t2_label"],
+                                t1_paste=job["t1_paste"],
+                                t2_paste=job["t2_paste"],
+                                preset=job["config"].preset,
+                                result_payload=res_dict,
+                                engine_version=EQUITY_ENGINE_VERSION,
+                            )
+                            res_dict["vault_run_id"] = saved_meta["run_id"]
+                            res_dict["matchup_hash"] = saved_meta["matchup_hash"]
+                            res_dict["cached_deep_audit_keys"] = saved_meta["cached_deep_audit_keys"]
+                        except Exception:
+                            res_dict["matchup_hash"] = job.get("matchup_hash", "")
+                            res_dict["cached_deep_audit_keys"] = []
+                        job["result"] = res_dict
+                        sse_q.put(("done", res_dict))
+                    except AnalysisCancelledError:
+                        sse_q.put(("cancelled", {"job_id": job_id}))
+                    except Exception as exc:
+                        sse_q.put(("error", {"job_id": job_id, "error": str(exc)}))
+                    finally:
+                        sse_q.put(None)
+
+                producer_th = threading.Thread(
+                    target=_run_lead_job,
+                    name=f"porygon-lead-sse-{job_id[:8]}",
+                    daemon=True,
+                )
+                producer_th.start()
 
                 try:
-                    result = solver.solve_90x90_matchup(
-                        trainer_1_paste=job["t1_paste"],
-                        trainer_2_paste=job["t2_paste"],
-                        config=job["config"],
-                        progress_cb=_on_cell,
-                        cancel_event=cancel_event,
-                    )
-                    res_dict = result.to_dict()
-                    res_dict["job_id"] = job_id
-                    res_dict["sprites"] = job["sprites"]
-                    res_dict["t1_label"] = job["t1_label"]
-                    res_dict["t2_label"] = job["t2_label"]
-                    res_dict["t1_species"] = job["t1_species"]
-                    res_dict["t2_species"] = job["t2_species"]
-                    res_dict["engine_version"] = EQUITY_ENGINE_VERSION
-                    res_dict["from_vault"] = False
-                    try:
-                        saved_meta = app_state.ots_db.save_lead_lab_run(
-                            t1_name=job["t1_label"],
-                            t2_name=job["t2_label"],
-                            t1_paste=job["t1_paste"],
-                            t2_paste=job["t2_paste"],
-                            preset=job["config"].preset,
-                            result_payload=res_dict,
-                            engine_version=EQUITY_ENGINE_VERSION,
-                        )
-                        res_dict["vault_run_id"] = saved_meta["run_id"]
-                        res_dict["matchup_hash"] = saved_meta["matchup_hash"]
-                        res_dict["cached_deep_audit_keys"] = saved_meta["cached_deep_audit_keys"]
-                    except Exception:
-                        res_dict["matchup_hash"] = job.get("matchup_hash", "")
-                        res_dict["cached_deep_audit_keys"] = []
-                    job["result"] = res_dict
-                    _write_lead_sse("done", res_dict)
-                except AnalysisCancelledError:
-                    _write_lead_sse("cancelled", {"job_id": job_id})
+                    while True:
+                        try:
+                            item = sse_q.get(timeout=0.5)
+                        except _queue.Empty:
+                            if not producer_th.is_alive() and sse_q.empty():
+                                break
+                            continue
+                        if item is None:
+                            break
+                        ev_name, ev_payload = item
+                        if not _write_lead_sse(ev_name, ev_payload):
+                            cancel_event.set()
+                            break
                 except (BrokenPipeError, ConnectionResetError):
                     cancel_event.set()
-                except Exception as exc:
-                    _write_lead_sse("error", {"job_id": job_id, "error": str(exc)})
+                finally:
+                    producer_th.join(timeout=2.0)
                 return
 
             if path == "/api/lead-lab/vault":

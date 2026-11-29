@@ -36,6 +36,11 @@ from engine.solver.hybrid_scheduler import (
 )
 from engine.solver.two_ply_lookahead import evaluate_two_ply_on_ieds_core
 from engine.state.state_compiler import TurnStateCompiler
+from engine.telemetry import (
+    build_match_telemetry_analytics,
+    classify_turn_telemetry_tags,
+    compute_turn_luck_vs_skill,
+)
 from engine.terminology import export_glossary_payload
 from engine.vgc_tensor_core import (
     EQUITY_ENGINE_VERSION,
@@ -45,10 +50,13 @@ from engine.vgc_tensor_core import (
     MOVE_DIM,
     MonIdx,
     MoveIdx,
+    ObservedSlotPostState,
+    ObservedTurnOutcome,
     PILLAR_NAMES,
     ShowdownTensorCompiler,
     VgcTensorStateMachine,
     compute_victory_equity_torch,
+    evaluate_turn_fidelity,
 )
 from engine.vgc_tensor_core.state_machine import AnalysisCancelledError
 from engine.vgc_tensor_core.compiler import CHOICE_SWITCH_BENCH1, CHOICE_SWITCH_BENCH2
@@ -152,7 +160,11 @@ def _get_bo3_cpu_process_pool(num_workers: int, omp_threads: int) -> Any:
     import multiprocessing as _mp
 
     with _BO3_MP_LOCK:
-        if _BO3_MP_EXECUTOR is not None and _BO3_MP_WORKERS == num_workers:
+        if (
+            _BO3_MP_EXECUTOR is not None
+            and not getattr(_BO3_MP_EXECUTOR, "_broken", False)
+            and _BO3_MP_WORKERS == num_workers
+        ):
             return _BO3_MP_EXECUTOR
         if _BO3_MP_EXECUTOR is not None:
             try:
@@ -983,6 +995,15 @@ class GPUReplayCoachEngine:
             f"Turn {turn_number} finished ({elapsed_s:.2f}s) -> [{commentary_variants['en_scientific']['symbol']}] {commentary_variants['en_scientific']['badge']} (Nash_Utility_Loss={actual_row['nash_regret']:.4f})",
         )
 
+        turn_fidelity = self._evaluate_replay_turn_fidelity(
+            replay=replay,
+            snap=snap,
+            comp=comp,
+            actual_t1=actual_t1,
+            actual_t2=actual_t2,
+            res_act=res_act,
+        )
+
         payload = {
             "turn": turn_number,
             "elapsed_s": elapsed_s,
@@ -1015,9 +1036,93 @@ class GPUReplayCoachEngine:
             "terminology": export_glossary_payload(),
             "two_ply": two_ply_meta,
             "equity_breakdown": equity_breakdown,
+            "turn_fidelity": turn_fidelity,
             "pipeline_logs": turn_logs,
         }
+        payload["telemetry_tags"] = classify_turn_telemetry_tags(payload)
+        payload["luck_vs_skill"] = compute_turn_luck_vs_skill(payload)
         return payload
+
+    def _evaluate_replay_turn_fidelity(
+        self,
+        replay: ParsedReplay,
+        snap: TurnSnapshot,
+        comp: Any,
+        actual_t1: Tuple[int, int],
+        actual_t2: Tuple[int, int],
+        res_act: Any,
+    ) -> Dict[str, Any]:
+        """Compare `res_act` discrete-RNG post-turn distribution against observed Showdown state."""
+        turn_num = int(snap.turn_number)
+        next_snap = next((s for s in replay.turns if int(s.turn_number) == turn_num + 1), None)
+        obs_slots: List[ObservedSlotPostState] = []
+
+        fainted_this_turn = {
+            (str(f.get("trainer", "")), _norm_id(str(f.get("species", ""))))
+            for f in (snap.events.faints or [])
+        }
+
+        for tid, slot_indices in (("trainer_1", (0, 1, 2, 3)), ("trainer_2", (4, 5, 6, 7))):
+            post_team = (
+                (next_snap.battle_state.trainer_1 if tid == "trainer_1" else next_snap.battle_state.trainer_2)
+                if next_snap is not None
+                else (snap.battle_state.trainer_1 if tid == "trainer_1" else snap.battle_state.trainer_2)
+            )
+            for s_idx in slot_indices:
+                sp_name = comp.slot_species[s_idx] if s_idx < len(comp.slot_species) else ""
+                if not sp_name or sp_name == "None":
+                    continue
+                mon_post = post_team.get_pokemon(sp_name)
+                if next_snap is not None and mon_post is not None:
+                    is_fnt = bool(mon_post.fainted or float(mon_post.current_hp_pct) <= 0.0)
+                    hp_frac = 0.0 if is_fnt else float(np.clip(float(mon_post.current_hp_pct) / 100.0, 0.0, 1.0))
+                    obs_slots.append(
+                        ObservedSlotPostState(
+                            trainer_id=tid,
+                            species=sp_name,
+                            observed_hp_frac=hp_frac,
+                            observed_fainted=is_fnt,
+                            observed_status=mon_post.status or "healthy",
+                        )
+                    )
+                elif (tid, _norm_id(sp_name)) in fainted_this_turn or (
+                    tid,
+                    _norm_id(sp_name.split("-Mega")[0]),
+                ) in fainted_this_turn:
+                    obs_slots.append(
+                        ObservedSlotPostState(
+                            trainer_id=tid,
+                            species=sp_name,
+                            observed_hp_frac=0.0,
+                            observed_fainted=True,
+                            observed_status=None,
+                        )
+                    )
+
+        t2_mons = list(snap.battle_state.trainer_2.pokemon_sets.values())
+        ots_inferred = any(m.spread.total_sp == 0 for m in t2_mons) if t2_mons else True
+
+        obs_outcome = ObservedTurnOutcome(
+            turn=turn_num,
+            slots=obs_slots,
+            observed_weather=(next_snap.weather or "None") if next_snap is not None else None,
+            observed_terrain=(next_snap.terrain or "None") if next_snap is not None else None,
+            observed_trick_room_active=bool(next_snap.trick_room_turns > 0) if next_snap is not None else None,
+            observed_trainer_1_tailwind=bool(next_snap.trainer_1_tailwind_turns > 0) if next_snap is not None else None,
+            observed_trainer_2_tailwind=bool(next_snap.trainer_2_tailwind_turns > 0) if next_snap is not None else None,
+            had_crit=bool(snap.events.crits),
+            had_miss=bool(snap.events.misses),
+            had_flinch=bool(snap.events.flinches),
+            ots_spread_inferred=ots_inferred,
+        )
+        rep = evaluate_turn_fidelity(
+            step_res=res_act,
+            slot_species=comp.slot_species,
+            trainer_1_choices=actual_t1,
+            trainer_2_choices=actual_t2,
+            observed=obs_outcome,
+        )
+        return rep.to_dict()
 
     def _get_cpu_worker_engine(self, worker_idx: int) -> "GPUReplayCoachEngine":
         """Return an isolated CPU `GPUReplayCoachEngine` dedicated to `worker_idx` (zero lock contention)."""
@@ -1695,7 +1800,8 @@ class GPUReplayCoachEngine:
 
 
 def compute_match_summary(turn_results: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Compute Chess.com-style overall Match Accuracy %, badge counts, and Biggest Turning Point."""
+    """Compute Chess.com-style overall Match Accuracy %, badge counts, Biggest Turning Point, and Telemetry & Fidelity summaries."""
+    telemetry_analytics = build_match_telemetry_analytics(turn_results or [])
     if not turn_results:
         return {
             "accuracy_pct": 100.0,
@@ -1712,6 +1818,8 @@ def compute_match_summary(turn_results: List[Dict[str, Any]]) -> Dict[str, Any]:
             "total_timelines": 0,
             "total_elapsed_s": 0.0,
             "mean_nash_value": 0.0,
+            "telemetry_analytics": telemetry_analytics,
+            "turn_fidelity_summary": telemetry_analytics["turn_fidelity_summary"],
         }
 
     counts = {
@@ -1767,4 +1875,6 @@ def compute_match_summary(turn_results: List[Dict[str, Any]]) -> Dict[str, Any]:
         "total_timelines": int(total_timelines),
         "total_elapsed_s": round(float(total_elapsed), 2),
         "mean_nash_value": round(float(sum(nash_vals) / max(1, len(nash_vals))), 3),
+        "telemetry_analytics": telemetry_analytics,
+        "turn_fidelity_summary": telemetry_analytics["turn_fidelity_summary"],
     }

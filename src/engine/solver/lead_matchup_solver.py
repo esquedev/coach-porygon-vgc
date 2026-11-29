@@ -155,6 +155,42 @@ _SOUND_MOVES_FALLBACK = frozenset(
 )
 
 
+# Named solver & preset configuration constants (eliminates magic numbers)
+LEAD_LAB_DEFAULT_RNG_SAMPLES: int = 32
+LEAD_LAB_DEFAULT_CAP_STAY: int = 20
+LEAD_LAB_DEFAULT_CAP_SWITCH: int = 4
+LEAD_LAB_DEFAULT_BENCH_RESIDUAL_WEIGHT: float = 0.15
+LEAD_LAB_DEFAULT_RISK_LAMBDA: float = 0.25
+LEAD_LAB_DEFAULT_RNG_SEED: int = 42
+LEAD_LAB_DEFAULT_TILE_SIZE: int = 20
+LEAD_LAB_DEFAULT_QRE_BETA: float = 4.0
+LEAD_LAB_LP_FUTURE_TIMEOUT_S: float = 45.0
+
+LEAD_LAB_PRESET_CONFIGS: Dict[str, Dict[str, int]] = {
+    "fast": {
+        "rng_cuda": 16,
+        "rng_cpu": 8,
+        "cap_stay": 16,
+        "cap_switch_per_mon": 3,
+        "tile_size": 16,
+    },
+    "balanced": {
+        "rng_cuda": 32,
+        "rng_cpu": 12,
+        "cap_stay": 20,
+        "cap_switch_per_mon": 4,
+        "tile_size": 20,
+    },
+    "tournament": {
+        "rng_cuda": 48,
+        "rng_cpu": 16,
+        "cap_stay": 24,
+        "cap_switch_per_mon": 5,
+        "tile_size": 20,
+    },
+}
+
+
 @dataclass(frozen=True)
 class LeadMatchupConfig:
     """Configuration parameters for the Factored `90 × 90` Turn-1 Lead & Bring Lab.
@@ -175,13 +211,13 @@ class LeadMatchupConfig:
     """
 
     preset: str = "balanced"
-    num_rng_samples: int = 32
-    cap_stay: int = 20
-    cap_switch_per_mon: int = 4
-    bench_residual_weight: float = 0.15
-    risk_aversion_lambda: float = 0.25
-    rng_seed: int = 42
-    tile_size: int = 20
+    num_rng_samples: int = LEAD_LAB_DEFAULT_RNG_SAMPLES
+    cap_stay: int = LEAD_LAB_DEFAULT_CAP_STAY
+    cap_switch_per_mon: int = LEAD_LAB_DEFAULT_CAP_SWITCH
+    bench_residual_weight: float = LEAD_LAB_DEFAULT_BENCH_RESIDUAL_WEIGHT
+    risk_aversion_lambda: float = LEAD_LAB_DEFAULT_RISK_LAMBDA
+    rng_seed: int = LEAD_LAB_DEFAULT_RNG_SEED
+    tile_size: int = LEAD_LAB_DEFAULT_TILE_SIZE
     device: Optional[str] = None
     compute_mode: str = "auto"
     require_explicit_spreads: bool = True
@@ -196,6 +232,8 @@ class LeadMatchupConfig:
     ) -> "LeadMatchupConfig":
         """Construct a hardware-aware configuration from `'fast'`, `'balanced'`, or `'tournament'`."""
         clean = str(preset or "balanced").strip().lower()
+        if clean not in LEAD_LAB_PRESET_CONFIGS:
+            clean = "balanced"
         clean_mode = str(compute_mode or "auto").strip().lower()
         if clean_mode not in ("auto", "hybrid", "gpu_only", "cpu_parallel"):
             clean_mode = "auto"
@@ -206,34 +244,13 @@ class LeadMatchupConfig:
                 or (device is None and HAS_TORCH and torch.cuda.is_available())
             )
         )
-        if clean == "fast":
-            return cls(
-                preset="fast",
-                num_rng_samples=16 if use_cuda else 8,
-                cap_stay=16,
-                cap_switch_per_mon=3,
-                tile_size=16,
-                device=device,
-                compute_mode=clean_mode,
-                require_explicit_spreads=require_explicit_spreads,
-            )
-        if clean == "tournament":
-            return cls(
-                preset="tournament",
-                num_rng_samples=48 if use_cuda else 16,
-                cap_stay=24,
-                cap_switch_per_mon=5,
-                tile_size=20,
-                device=device,
-                compute_mode=clean_mode,
-                require_explicit_spreads=require_explicit_spreads,
-            )
+        spec = LEAD_LAB_PRESET_CONFIGS[clean]
         return cls(
-            preset="balanced",
-            num_rng_samples=32 if use_cuda else 12,
-            cap_stay=20,
-            cap_switch_per_mon=4,
-            tile_size=20,
+            preset=clean,
+            num_rng_samples=spec["rng_cuda"] if use_cuda else spec["rng_cpu"],
+            cap_stay=spec["cap_stay"],
+            cap_switch_per_mon=spec["cap_switch_per_mon"],
+            tile_size=spec["tile_size"],
             device=device,
             compute_mode=clean_mode,
             require_explicit_spreads=require_explicit_spreads,
@@ -742,7 +759,13 @@ _LEAD_MP_WORKERS: int = 0
 
 
 def _init_lead_cpu_worker_process(omp_threads: int) -> None:
-    """Initialize a persistent Zero-GIL CPU `LeadMatchupSolver` inside a worker subprocess."""
+    """Initialize thread limits for a persistent Zero-GIL CPU worker subprocess.
+
+    `_PROC_LEAD_SOLVER` is lazily constructed only when `_eval_lead_cell_in_worker_process`
+    is invoked (i.e. `cpu_parallel` mode). In Hybrid CUDA mode, worker subprocesses execute
+    pure-NumPy/SciPy HiGHS LPs (`_assemble_lead_pair_cell_from_payoffs`), avoiding redundant
+    DuckDB and PyTorch compiler initialization across worker processes.
+    """
     global _PROC_LEAD_SOLVER, _PROC_LEAD_POOL_CACHE
     if HAS_TORCH:
         try:
@@ -750,7 +773,7 @@ def _init_lead_cpu_worker_process(omp_threads: int) -> None:
         except Exception:
             pass
     _PROC_LEAD_POOL_CACHE = {}
-    _PROC_LEAD_SOLVER = LeadMatchupSolver(device="cpu")
+    _PROC_LEAD_SOLVER = None
 
 
 def _eval_lead_cell_in_worker_process(
@@ -800,7 +823,11 @@ def _get_lead_cpu_process_pool(num_workers: int, omp_threads: int) -> Any:
     import multiprocessing as _mp
 
     with _LEAD_MP_LOCK:
-        if _LEAD_MP_EXECUTOR is not None and _LEAD_MP_WORKERS == num_workers:
+        if (
+            _LEAD_MP_EXECUTOR is not None
+            and not getattr(_LEAD_MP_EXECUTOR, "_broken", False)
+            and _LEAD_MP_WORKERS == num_workers
+        ):
             return _LEAD_MP_EXECUTOR
         if _LEAD_MP_EXECUTOR is not None:
             try:
@@ -1600,12 +1627,12 @@ class LeadMatchupSolver:
                 if use_mp_cpu
                 else None
             )
-            if mp_pool is None:
+            if not use_gpu and mp_pool is None:
                 for wi in range(max(1, num_cpu_workers)):
                     self._get_cpu_worker_solver(wi)
 
             prev_threads = int(torch.get_num_threads()) if HAS_TORCH else None
-            if HAS_TORCH and num_cpu_workers >= 1 and mp_pool is None:
+            if HAS_TORCH and not use_gpu and num_cpu_workers >= 1 and mp_pool is None:
                 try:
                     torch.set_num_threads(threads_per_cpu)
                 except Exception:
@@ -1629,14 +1656,6 @@ class LeadMatchupSolver:
                             claimed_pairs.add(cand)
                             initial_gpu_pairs.append(cand)
                             break
-                # Pre-claim 1 right-end cell per CPU worker at t=0 so CPU workers never create a late tail stall
-                for wi in range(num_cpu_workers):
-                    if len(pair_q) <= max(4, m_batch * 2):
-                        break
-                    cand_r = pair_q.pop()
-                    if cand_r not in claimed_pairs:
-                        claimed_pairs.add(cand_r)
-                        initial_cpu_pairs[wi] = cand_r
 
             def _record_completed_cell(
                 l1_i: int,
@@ -1691,17 +1710,23 @@ class LeadMatchupSolver:
                 pending_lp_futs: Any = _deque()
                 pre_q: Any = _deque(initial_gpu_pairs)
                 gpu_cell_counter = 0
+                cpu_cell_counter = 0
+                dual_end_counter = 0
                 cur_m_batch = m_batch
 
                 def _drain_lps(block_all: bool = False) -> None:
                     while pending_lp_futs:
                         if not block_all and not pending_lp_futs[0][0].done():
                             break
-                        fut_item, f_l1, f_l2, f_lbl = pending_lp_futs.popleft()
-                        cell_out = fut_item.result()
+                        fut_item, f_l1, f_l2, f_lbl, lp_args = pending_lp_futs.popleft()
+                        try:
+                            cell_out = fut_item.result(timeout=LEAD_LAB_LP_FUTURE_TIMEOUT_S)
+                        except Exception:
+                            cell_out = _assemble_lead_pair_cell_from_payoffs(*lp_args)
                         if cancel_event is not None and cancel_event.is_set():
                             return
-                        _record_completed_cell(f_l1, f_l2, cell_out, f_lbl, gpu_hw_name)
+                        hw_for_cell = cpu_hw_name if str(f_lbl).startswith("CPU-W") else gpu_hw_name
+                        _record_completed_cell(f_l1, f_l2, cell_out, f_lbl, hw_for_cell)
 
                 try:
                     while True:
@@ -1711,20 +1736,41 @@ class LeadMatchupSolver:
                         with q_lock:
                             while len(batch_items) < cur_m_batch:
                                 cand_pair: Optional[Tuple[int, int]] = None
+                                w_lbl = "GPU"
                                 if pre_q:
                                     cand_pair = pre_q.popleft()
+                                    lane_idx = gpu_cell_counter % max(1, num_gpu_workers)
+                                    w_lbl = "GPU" if lane_idx == 0 else f"GPU-S{lane_idx + 1}"
+                                    gpu_cell_counter += 1
                                 else:
-                                    while pair_q:
-                                        c_p = pair_q.popleft()
-                                        if c_p not in claimed_pairs:
-                                            claimed_pairs.add(c_p)
-                                            cand_pair = c_p
-                                            break
+                                    pop_from_tail = bool(
+                                        num_cpu_workers > 0 and (dual_end_counter % 2 == 0)
+                                    )
+                                    dual_end_counter += 1
+                                    if pop_from_tail:
+                                        while pair_q:
+                                            c_p = pair_q.pop()
+                                            if c_p not in claimed_pairs:
+                                                claimed_pairs.add(c_p)
+                                                cand_pair = c_p
+                                                break
+                                        if cand_pair is not None:
+                                            cpu_idx = cpu_cell_counter % num_cpu_workers
+                                            w_lbl = f"CPU-W{cpu_idx + 1}"
+                                            cpu_cell_counter += 1
+                                    else:
+                                        while pair_q:
+                                            c_p = pair_q.popleft()
+                                            if c_p not in claimed_pairs:
+                                                claimed_pairs.add(c_p)
+                                                cand_pair = c_p
+                                                break
+                                        if cand_pair is not None:
+                                            lane_idx = gpu_cell_counter % max(1, num_gpu_workers)
+                                            w_lbl = "GPU" if lane_idx == 0 else f"GPU-S{lane_idx + 1}"
+                                            gpu_cell_counter += 1
                                 if cand_pair is None:
                                     break
-                                lane_idx = gpu_cell_counter % max(1, num_gpu_workers)
-                                w_lbl = "GPU" if lane_idx == 0 else f"GPU-S{lane_idx + 1}"
-                                gpu_cell_counter += 1
                                 batch_items.append((cand_pair[0], cand_pair[1], w_lbl))
 
                         if not batch_items:
@@ -1814,8 +1860,7 @@ class LeadMatchupSolver:
                                     sim_outputs.extend(_run_superbatch([single_item], s_shift))
 
                             for (l1_i, l2_i, w_lbl, u_cell, cv_cell, meta) in sim_outputs:
-                                fut = lp_pool.submit(
-                                    _assemble_lead_pair_cell_from_payoffs,
+                                lp_args = (
                                     u_cell,
                                     cv_cell,
                                     l1_i,
@@ -1839,7 +1884,11 @@ class LeadMatchupSolver:
                                     pressure_21,
                                     cfg.bench_residual_weight,
                                 )
-                                pending_lp_futs.append((fut, l1_i, l2_i, w_lbl))
+                                fut = lp_pool.submit(
+                                    _assemble_lead_pair_cell_from_payoffs,
+                                    *lp_args,
+                                )
+                                pending_lp_futs.append((fut, l1_i, l2_i, w_lbl, lp_args))
 
                             _drain_lps(block_all=False)
                         except AnalysisCancelledError:
@@ -1873,8 +1922,6 @@ class LeadMatchupSolver:
                     next_cpu_pair = None
                     if pair_item is None:
                         if use_gpu:
-                            # In Hybrid mode, after finishing its 1 pre-claimed right-end cell at t=0,
-                            # this CPU worker immediately frees the CPU pool to solve the GPU Producer's HiGHS LPs!
                             return
                         with q_lock:
                             while pair_q:
@@ -1930,15 +1977,16 @@ class LeadMatchupSolver:
                             daemon=True,
                         )
                     )
-                for wi in range(num_cpu_workers):
-                    workers.append(
-                        threading.Thread(
-                            target=_cpu_lead_worker,
-                            args=(wi,),
-                            name=f"porygon-lead-cpu-{wi + 1}",
-                            daemon=True,
+                else:
+                    for wi in range(num_cpu_workers):
+                        workers.append(
+                            threading.Thread(
+                                target=_cpu_lead_worker,
+                                args=(wi,),
+                                name=f"porygon-lead-cpu-{wi + 1}",
+                                daemon=True,
+                            )
                         )
-                    )
                 for th in workers:
                     th.start()
                 for th in workers:
@@ -1956,7 +2004,7 @@ class LeadMatchupSolver:
 
         # Solve Global 90×90 Zero-Sum Nash Equilibrium LP + Logit QRE
         global_nash = solve_zero_sum_nash(payoff_matrix)
-        global_qre = solve_quantal_response(payoff_matrix, rationality_beta=4.0)
+        global_qre = solve_quantal_response(payoff_matrix, rationality_beta=LEAD_LAB_DEFAULT_QRE_BETA)
 
         p_nash = np.asarray(global_nash.trainer_1_strategy, dtype=np.float64)
         q_nash = np.asarray(global_nash.trainer_2_strategy, dtype=np.float64)

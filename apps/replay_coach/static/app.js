@@ -1,13 +1,27 @@
 (function () {
   "use strict";
 
+  const UI_CONFIG = {
+    QRE_BETA_MIN: 0.5,
+    QRE_BETA_MAX: 20.0,
+    QRE_BETA_DEFAULT: 4.0,
+    QRE_BETA_STEP: 0.5,
+    SP_MAX_PER_STAT: 32,
+    SP_TOTAL_BUDGET: 66,
+    DEFAULT_LEAD_PAIRS: 225,
+    DEFAULT_MODES_PER_CELL: 36,
+  };
+
   const state = {
     app: null,
     activeStep: "home",
     activeCoachTab: "advice",
     lang: localStorage.getItem("porygon_lang") || "es",
     style: localStorage.getItem("porygon_style") || "vgc",
-    qreBeta: Math.max(0.5, Math.min(20.0, Number(localStorage.getItem("porygon_qre_beta")) || 4.0)),
+    qreBeta: Math.max(
+      UI_CONFIG.QRE_BETA_MIN,
+      Math.min(UI_CONFIG.QRE_BETA_MAX, Number(localStorage.getItem("porygon_qre_beta")) || UI_CONFIG.QRE_BETA_DEFAULT)
+    ),
     qreFormulaOpen: false,
     mdScoutLoaded: false,
     rawReplayText: "",
@@ -248,15 +262,7 @@
     const titleLbl = isSci
       ? (isEs ? "LQRE Racionalidad (β):" : "LQRE Rationality (β):")
       : (isEs ? "Nivel del rival humano:" : "Human rival precision:");
-    const valLbl = isSci
-      ? `β = ${beta.toFixed(1)}`
-      : beta <= 2.0
-        ? (isEs ? `Casual (${beta.toFixed(1)})` : `Casual (${beta.toFixed(1)})`)
-        : beta <= 5.5
-          ? (isEs ? `Ladder (${beta.toFixed(1)})` : `Ladder (${beta.toFixed(1)})`)
-          : beta <= 11.0
-            ? (isEs ? `Top Cut (${beta.toFixed(1)})` : `Top Cut (${beta.toFixed(1)})`)
-            : (isEs ? `Élite (${beta.toFixed(1)})` : `Elite (${beta.toFixed(1)})`);
+    const valLbl = formatQreBetaValueLabel(beta);
     const helpBtnLbl = isSci
       ? (isEs ? "? Fórmula LQRE" : "? LQRE Formula")
       : (isEs ? "? ¿Cómo funciona?" : "? How it works");
@@ -275,7 +281,7 @@
       <div class="qre-beta-top">
         <div class="qre-beta-slider-wrap">
           <strong style="font-size:11px;white-space:nowrap">${escapeHtml(titleLbl)}</strong>
-          <input class="qre-beta-slider" type="range" min="0.5" max="20.0" step="0.5" value="${beta.toFixed(1)}" aria-label="${escapeHtml(titleLbl)}" />
+          <input class="qre-beta-slider" type="range" min="${UI_CONFIG.QRE_BETA_MIN}" max="${UI_CONFIG.QRE_BETA_MAX}" step="${UI_CONFIG.QRE_BETA_STEP}" value="${beta.toFixed(1)}" aria-label="${escapeHtml(titleLbl)}" />
           <span class="qre-beta-val">${escapeHtml(valLbl)}</span>
         </div>
         <div class="qre-presets">
@@ -287,30 +293,84 @@
     </div>`;
   }
 
+  function formatQreBetaValueLabel(beta) {
+    const isEs = state.lang === "es";
+    const isSci = state.style === "scientific";
+    if (isSci) return `β = ${beta.toFixed(1)}`;
+    if (beta <= 2.0) return `Casual (${beta.toFixed(1)})`;
+    if (beta <= 5.5) return `Ladder (${beta.toFixed(1)})`;
+    if (beta <= 11.0) return `Top Cut (${beta.toFixed(1)})`;
+    return isEs ? `Élite (${beta.toFixed(1)})` : `Elite (${beta.toFixed(1)})`;
+  }
+
+  function syncQreBetaBarInPlace(rootEl, beta) {
+    if (!rootEl) return;
+    const slider = rootEl.querySelector(".qre-beta-slider");
+    if (slider && document.activeElement !== slider) {
+      slider.value = beta.toFixed(1);
+    }
+    const valEl = rootEl.querySelector(".qre-beta-val");
+    if (valEl) {
+      valEl.textContent = formatQreBetaValueLabel(beta);
+    }
+    rootEl.querySelectorAll(".qre-preset-btn").forEach((btn) => {
+      const pv = Number(btn.dataset.qrePreset) || UI_CONFIG.QRE_BETA_DEFAULT;
+      btn.classList.toggle("active", Math.abs(beta - pv) < 0.25);
+    });
+  }
+
+  let _qreRafId = 0;
+
   function bindQreBetaControl(rootEl, onChange) {
     if (!rootEl) return;
     const slider = rootEl.querySelector(".qre-beta-slider");
     if (slider) {
       slider.addEventListener("input", () => {
-        const nextVal = Math.max(0.5, Math.min(20.0, Number(slider.value) || 4.0));
+        const nextVal = Math.max(
+          UI_CONFIG.QRE_BETA_MIN,
+          Math.min(UI_CONFIG.QRE_BETA_MAX, Number(slider.value) || UI_CONFIG.QRE_BETA_DEFAULT)
+        );
+        state.qreBeta = nextVal;
+        syncQreBetaBarInPlace(rootEl, nextVal);
+        if (_qreRafId) cancelAnimationFrame(_qreRafId);
+        _qreRafId = requestAnimationFrame(() => {
+          _qreRafId = 0;
+          onChange({ fromDrag: true });
+        });
+      });
+      slider.addEventListener("change", () => {
+        const nextVal = Math.max(
+          UI_CONFIG.QRE_BETA_MIN,
+          Math.min(UI_CONFIG.QRE_BETA_MAX, Number(slider.value) || UI_CONFIG.QRE_BETA_DEFAULT)
+        );
         state.qreBeta = nextVal;
         localStorage.setItem("porygon_qre_beta", String(nextVal));
-        onChange();
+        syncQreBetaBarInPlace(rootEl, nextVal);
+        onChange({ fromDrag: true });
       });
     }
     rootEl.querySelectorAll(".qre-preset-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const nextVal = Math.max(0.5, Math.min(20.0, Number(btn.dataset.qrePreset) || 4.0));
+        const nextVal = Math.max(
+          UI_CONFIG.QRE_BETA_MIN,
+          Math.min(UI_CONFIG.QRE_BETA_MAX, Number(btn.dataset.qrePreset) || UI_CONFIG.QRE_BETA_DEFAULT)
+        );
         state.qreBeta = nextVal;
         localStorage.setItem("porygon_qre_beta", String(nextVal));
-        onChange();
+        syncQreBetaBarInPlace(rootEl, nextVal);
+        onChange({ fromDrag: false });
       });
     });
     const toggle = rootEl.querySelector(".qre-help-toggle");
     if (toggle) {
       toggle.addEventListener("click", () => {
         state.qreFormulaOpen = !state.qreFormulaOpen;
-        onChange();
+        const card = rootEl.querySelector(".qre-formula-card");
+        if (card) {
+          card.style.display = state.qreFormulaOpen ? "block" : "none";
+        } else {
+          onChange({ fromDrag: false });
+        }
       });
     }
   }
@@ -561,6 +621,11 @@
     }
     if ($("tab-btn-board")) $("tab-btn-board").textContent = isEs ? "Tablero" : "Board";
     if ($("tab-btn-graph")) $("tab-btn-graph").textContent = isEs ? "Curva" : (isSci ? "Curve" : "Graph");
+    if ($("tab-btn-telemetry")) {
+      $("tab-btn-telemetry").textContent = isSci
+        ? (isEs ? "Fidelidad & Telemetría" : "Fidelity & Telemetry")
+        : (isEs ? "Telemetría" : "Telemetry");
+    }
 
     if ($("lbl-prep-btn")) {
       $("lbl-prep-btn").textContent = isEs ? "Herramientas Prep" : "Prep Tools";
@@ -1331,7 +1396,7 @@
       })
       .join("");
 
-    // Wire strict clamped slider input listeners (zero full DOM rebuild during drag)
+    // Wire strict clamped slider input listeners with 60 FPS auto-rebalance across unlocked stats
     list.querySelectorAll(".sp-range").forEach((inp) => {
       inp.addEventListener("input", () => {
         const mIdx = parseInt(inp.dataset.monIdx, 10);
@@ -1343,37 +1408,8 @@
         const curObj = state.t2UserSpreads[spName];
         if (!mon || !curObj) return;
 
-        let rawV = parseInt(inp.value, 10);
-        // 1. Strictly enforce deterministic inferred bounds [minSp, maxSp]
-        let clamped = Math.max(minSp, Math.min(maxSp, rawV));
-        // 2. Strictly enforce 66-SP total budget ceiling
-        const otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
-        const budgetCap = Math.max(minSp, Math.min(maxSp, 66 - otherSum));
-        clamped = Math.min(clamped, budgetCap);
-
-        if (clamped !== rawV) {
-          inp.value = String(clamped);
-        }
-        curObj[sk] = clamped;
-
-        const l50 = calcChampionsL50Stat(sk, (mon.base_stats || {})[sk], clamped, mon.nature);
-        const valCell = $(`sp-val-${mIdx}-${sk}`);
-        const l50Cell = $(`sp-l50-${mIdx}-${sk}`);
-        if (valCell) valCell.textContent = `${clamped} SP`;
-        if (l50Cell) l50Cell.textContent = `(${l50})`;
-
-        const totSp = STAT_KEYS.reduce((a, k) => a + Number(curObj[k] || 0), 0);
-        const remSp = 66 - totSp;
-        const bPill = $(`sp-budget-${mIdx}`);
-        if (bPill) {
-          bPill.className = `sp-budget-pill ${remSp === 0 ? "ok" : "warn"}`;
-          bPill.textContent =
-            remSp === 0
-              ? "66 / 66 SP"
-              : state.lang === "es"
-                ? `${totSp}/66 (Faltan ${remSp})`
-                : `${totSp}/66 (${remSp} left)`;
-        }
+        const rawV = parseInt(inp.value, 10);
+        applyClamped66SpSliderMove(list, ".sp-range", "sp", mIdx, mon, curObj, sk, rawV, minSp, maxSp);
         updateClampedStatusBadge();
       });
     });
@@ -1390,6 +1426,76 @@
     });
 
     updateClampedStatusBadge();
+  }
+
+  function applyClamped66SpSliderMove(listEl, sliderSelector, idPrefix, mIdx, mon, curObj, sk, rawV, minSp, maxSp) {
+    let desired = Math.max(minSp, Math.min(maxSp, Number.isFinite(rawV) ? rawV : 0));
+    const boundsMap = mon.bounds || {};
+    let otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
+    let excess = otherSum + desired - UI_CONFIG.SP_TOTAL_BUDGET;
+
+    // When increasing a stat past the 66-SP ceiling, smoothly borrow excess SP from other unlocked stats above their min_sp
+    if (excess > 0) {
+      const donorKeys = STAT_KEYS.filter((k) => {
+        if (k === sk) return false;
+        const b = boundsMap[k] || { min_sp: 0, locked: false };
+        return !b.locked && Number(curObj[k] || 0) > Number(b.min_sp || 0);
+      }).sort((ka, kb) => {
+        const ba = boundsMap[ka] || { min_sp: 0 };
+        const bb = boundsMap[kb] || { min_sp: 0 };
+        const slackA = Number(curObj[ka] || 0) - Number(ba.min_sp || 0);
+        const slackB = Number(curObj[kb] || 0) - Number(bb.min_sp || 0);
+        return slackB - slackA;
+      });
+      for (let i = 0; i < donorKeys.length && excess > 0; i += 1) {
+        const dk = donorKeys[i];
+        const db = boundsMap[dk] || { min_sp: 0 };
+        const curD = Number(curObj[dk] || 0);
+        const minD = Number(db.min_sp || 0);
+        const take = Math.min(excess, Math.max(0, curD - minD));
+        if (take > 0) {
+          curObj[dk] = curD - take;
+          excess -= take;
+        }
+      }
+      otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
+    }
+
+    const budgetCap = Math.max(minSp, Math.min(maxSp, UI_CONFIG.SP_TOTAL_BUDGET - otherSum));
+    const clamped = Math.min(desired, budgetCap);
+    curObj[sk] = clamped;
+
+    // Sync all 6 stat sliders & Lv.50 readouts for this Pokémon card in place (zero DOM rebuild)
+    STAT_KEYS.forEach((k) => {
+      const v = Number(curObj[k] || 0);
+      const sliderEl = listEl.querySelector(`${sliderSelector}[data-mon-idx="${mIdx}"][data-stat="${k}"]`);
+      if (sliderEl && parseInt(sliderEl.value, 10) !== v) {
+        sliderEl.value = String(v);
+      }
+      const l50 = calcChampionsL50Stat(k, (mon.base_stats || {})[k], v, mon.nature);
+      const valCell = $(`${idPrefix}-val-${mIdx}-${k}`);
+      const l50Cell = $(`${idPrefix}-l50-${mIdx}-${k}`);
+      if (valCell) valCell.textContent = `${v} SP`;
+      if (l50Cell) l50Cell.textContent = `(${l50})`;
+    });
+
+    const totSp = STAT_KEYS.reduce((a, k) => a + Number(curObj[k] || 0), 0);
+    const remSp = UI_CONFIG.SP_TOTAL_BUDGET - totSp;
+    const bPill = $(`${idPrefix}-budget-${mIdx}`);
+    if (bPill) {
+      bPill.className = `sp-budget-pill ${remSp === 0 ? "ok" : "warn"}`;
+      if (idPrefix === "ll-sp") {
+        bPill.textContent =
+          remSp === 0 ? `${UI_CONFIG.SP_TOTAL_BUDGET} / ${UI_CONFIG.SP_TOTAL_BUDGET} SP` : `${totSp}/${UI_CONFIG.SP_TOTAL_BUDGET}`;
+      } else {
+        bPill.textContent =
+          remSp === 0
+            ? `${UI_CONFIG.SP_TOTAL_BUDGET} / ${UI_CONFIG.SP_TOTAL_BUDGET} SP`
+            : state.lang === "es"
+              ? `${totSp}/${UI_CONFIG.SP_TOTAL_BUDGET} (Faltan ${remSp})`
+              : `${totSp}/${UI_CONFIG.SP_TOTAL_BUDGET} (${remSp} left)`;
+      }
+    }
   }
 
   async function runBo3OpponentInference(t2OtsPasteOverride) {
@@ -2574,14 +2680,14 @@
           const rk = r.is_played && idx >= data.top_actions.length ? `#${act.rank}` : `#${idx + 1}`;
           const mixPct = Number(r.nash_pct || 0);
           const humPct = getLiveT1QrePct(r);
-          return `<tr class="${r.is_played ? "played-row" : ""}">
+          return `<tr class="${r.is_played ? "played-row" : ""}" data-qre-row-idx="${r.row_idx}">
             <td>${rk}</td>
             <td>${escapeHtml(r.desc)}</td>
             <td>${stPill}</td>
             <td class="num">${fmtScore(r.risk_ev)}</td>
             <td class="num">${fmtScore(r.cvar10)}</td>
             <td class="num"><span class="prob-mini-wrap"><span class="prob-mini-track"><span class="prob-mini-fill" style="width:${Math.min(100, mixPct).toFixed(0)}%"></span></span>${mixPct.toFixed(1)}%</span></td>
-            <td class="num"><span class="prob-mini-wrap"><span class="prob-mini-track"><span class="prob-mini-fill human" style="width:${Math.min(100, humPct).toFixed(0)}%"></span></span>${humPct.toFixed(1)}%</span></td>
+            <td class="num"><span class="prob-mini-wrap"><span class="prob-mini-track"><span class="prob-mini-fill human" style="width:${Math.min(100, humPct).toFixed(0)}%"></span></span><span class="qre-live-pct-txt">${humPct.toFixed(1)}%</span></span></td>
           </tr>`;
         })
         .join("");
@@ -2685,6 +2791,143 @@
         </div>
         ${koStrip}
       `;
+    } else if (state.activeCoachTab === "telemetry") {
+      const fid = data.turn_fidelity || {};
+      const ls = data.luck_vs_skill || {};
+      const tTags = data.telemetry_tags || [];
+      const teleSummary = (state.matchSummary && state.matchSummary.telemetry_analytics) || null;
+      const fidSummary = (state.matchSummary && state.matchSummary.turn_fidelity_summary) || (teleSummary && teleSummary.turn_fidelity_summary) || null;
+      const fidPct = fid.fidelity_score_pct != null ? Number(fid.fidelity_score_pct).toFixed(1) : "100.0";
+      const covPct = fid.rng_support_coverage_pct != null ? Number(fid.rng_support_coverage_pct).toFixed(1) : "100.0";
+      const koCalPct = fid.ko_fidelity_pct != null ? Number(fid.ko_fidelity_pct).toFixed(1) : "100.0";
+      const matchFidPct =
+        fidSummary && fidSummary.mean_fidelity_pct != null
+          ? `${Number(fidSummary.mean_fidelity_pct).toFixed(1)}%`
+          : `${fidPct}%`;
+
+      const slotRowsHtml = ((fid.slot_audits || []))
+        .map((s) => {
+          const badgeHtml = s.in_rng_support
+            ? `<span class="status-pill-sm ok">${isEs ? "EN SOPORTE RNG" : "IN RNG SUPPORT"}</span>`
+            : `<span class="status-pill-sm warn">${escapeHtml(s.discrepancy_tag || "[GAP]")}</span>`;
+          const sideTag = s.trainer_id === "trainer_1" ? "T1" : "T2";
+          return `<tr>
+            <td><strong>${sideTag}</strong> ${escapeHtml(s.species)}</td>
+            <td class="num">${Number(s.sim_hp_mean_pct).toFixed(1)}%</td>
+            <td class="num">[${Number(s.sim_hp_min_pct).toFixed(1)}%, ${Number(s.sim_hp_max_pct).toFixed(1)}%]</td>
+            <td class="num"><strong>${Number(s.obs_hp_pct).toFixed(1)}%</strong></td>
+            <td class="num">${Number(s.pit_quantile).toFixed(2)}</td>
+            <td>${badgeHtml}</td>
+          </tr>`;
+        })
+        .join("");
+
+      const tagsHtml = tTags
+        .map(
+          (tg) => `<li class="advice-item ${tg.severity === "critical" ? "bad" : tg.severity === "warning" ? "warn" : "info"}">
+            <div class="advice-tag">${escapeHtml(tg.tag)}</div>
+            <div class="advice-text">${escapeHtml(isEs ? tg.summary_es : tg.summary_en)}</div>
+          </li>`
+        )
+        .join("");
+
+      const hab = (teleSummary && teleSummary.habit_profile) || null;
+      const habHtml = hab
+        ? `<div class="kpi-strip" style="margin-top:6px">
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Disciplina IEDS" : "IEDS Discipline"}</div>
+              <div class="kpi-value">${Number(hab.ieds_discipline_pct).toFixed(0)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Soporte Nash" : "Nash Alignment"}</div>
+              <div class="kpi-value">${Number(hab.nash_support_hit_rate_pct).toFixed(0)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Tasa Protect" : "Protect Rate"}</div>
+              <div class="kpi-value">${Number(hab.protect_rate_pct).toFixed(0)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Tasa Rotación" : "Switch Rate"}</div>
+              <div class="kpi-value">${Number(hab.switch_rate_pct).toFixed(0)}%</div>
+            </div>
+          </div>`
+        : "";
+
+      const decDelta = Number(ls.decision_skill_delta || 0);
+      const oppGift = Number(ls.opponent_suboptimality_gain || 0);
+      const rngExp = Number(ls.rng_downside_exposure || 0);
+
+      tabHtml = `
+        <div class="subhead">${
+          isEs
+            ? `Fidelidad Tensor Core vs. Realidad — Turno ${data.turn}`
+            : `Tensor Core Reality Fidelity Score — Turn ${data.turn}`
+        }</div>
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Fidelidad Turno" : "Turn Fidelity"}</div>
+            <div class="kpi-value">${fidPct}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Cobertura 16-Rolls" : "16-Roll Support"}</div>
+            <div class="kpi-value">${covPct}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Calibración KO" : "KO Calibration"}</div>
+            <div class="kpi-value">${koCalPct}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Media Partida" : "Match Mean"}</div>
+            <div class="kpi-value">${matchFidPct}</div>
+          </div>
+        </div>
+        ${
+          slotRowsHtml
+            ? `<table class="data-table" style="margin-top:6px">
+                <thead>
+                  <tr>
+                    <th>Pokémon</th>
+                    <th class="num">${isEs ? "HP Sim Media" : "Sim Mean HP"}</th>
+                    <th class="num">${isEs ? "Rango RNG [Min, Max]" : "RNG Support [Min, Max]"}</th>
+                    <th class="num">${isEs ? "HP Real" : "Real HP"}</th>
+                    <th class="num">PIT q</th>
+                    <th>${isEs ? "Estado" : "Audit"}</th>
+                  </tr>
+                </thead>
+                <tbody>${slotRowsHtml}</tbody>
+              </table>`
+            : ""
+        }
+        <div class="subhead" style="margin-top:8px">${
+          isEs ? "Descomposición: Decisión vs. Regalo Rival vs. Varianza RNG" : "Skill vs. Opponent Gift vs. RNG Variance Split"
+        }</div>
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Costo Decisión" : "Decision Delta"}</div>
+            <div class="kpi-value">${decDelta >= 0 ? "+" : ""}${decDelta.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Error Rival" : "Opponent Gift"}</div>
+            <div class="kpi-value">${oppGift >= 0 ? "+" : ""}${oppGift.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Brecha CVaR_0.10" : "CVaR_0.10 Exposure"}</div>
+            <div class="kpi-value">${rngExp.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Piso CVaR_0.10" : "CVaR_0.10 Floor"}</div>
+            <div class="kpi-value">${fmtScore(act.cvar10)}</div>
+          </div>
+        </div>
+        ${habHtml}
+        ${
+          tagsHtml
+            ? `<div class="subhead" style="margin-top:8px">${
+                isEs ? "Etiquetas de Telemetría del Turno" : "Turn Telemetry Tags"
+              }</div><ul class="advice-list single-col">${tagsHtml}</ul>`
+            : ""
+        }
+      `;
     } else {
       const valLabel = getTermInfo("nash_value", "Turn Advantage", false).label;
       const oppHumLbl = isSci ? "QRE" : (isEs ? "Hum." : "Hum.");
@@ -2721,9 +2964,25 @@
         else if (el.dataset.hudBridge === "lead-lab") openLeadLabView();
       });
     });
-    bindQreBetaControl(body, () => {
-      renderTurnPanel(data);
-      if (state.leadLab.result) renderLeadLabPodium(state.leadLab.result);
+    bindQreBetaControl(body, (evOpts) => {
+      if (evOpts && evOpts.fromDrag && state.activeCoachTab === "matrix") {
+        // Update human QRE bars in-place during drag so the range slider DOM node is never destroyed mid-drag
+        const liveQ = getTurnLiveQre(data);
+        body.querySelectorAll("tr[data-qre-row-idx]").forEach((trEl) => {
+          const rIdx = parseInt(trEl.dataset.qreRowIdx, 10);
+          const pct =
+            liveQ && Number.isFinite(rIdx) && rIdx >= 0 && rIdx < liveQ.p.length
+              ? liveQ.p[rIdx] * 100.0
+              : 0.0;
+          const barEl = trEl.querySelector(".prob-mini-fill.human");
+          const txtEl = trEl.querySelector(".qre-live-pct-txt");
+          if (barEl) barEl.style.width = `${Math.min(100, pct).toFixed(0)}%`;
+          if (txtEl) txtEl.textContent = `${pct.toFixed(1)}%`;
+        });
+      } else {
+        renderTurnPanel(data);
+      }
+      if (state.leadLab.result) renderLeadLabPodium(state.leadLab.result, { preserveBetaBar: true });
     });
     syncCoachPanelHeight();
   }
@@ -4390,21 +4649,8 @@
         const mon = state.leadLab.t2Inference.pokemon[mIdx];
         const curObj = state.leadLab.t2UserSpreads[spName];
         if (!mon || !curObj) return;
-        let rawV = parseInt(inp.value, 10);
-        let clamped = Math.max(minSp, Math.min(maxSp, rawV));
-        const otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
-        clamped = Math.min(clamped, Math.max(minSp, Math.min(maxSp, 66 - otherSum)));
-        if (clamped !== rawV) inp.value = String(clamped);
-        curObj[sk] = clamped;
-        const l50 = calcChampionsL50Stat(sk, (mon.base_stats || {})[sk], clamped, mon.nature);
-        if ($(`ll-sp-val-${mIdx}-${sk}`)) $(`ll-sp-val-${mIdx}-${sk}`).textContent = `${clamped} SP`;
-        if ($(`ll-sp-l50-${mIdx}-${sk}`)) $(`ll-sp-l50-${mIdx}-${sk}`).textContent = `(${l50})`;
-        const totSp = STAT_KEYS.reduce((a, k) => a + Number(curObj[k] || 0), 0);
-        const bp = $(`ll-sp-budget-${mIdx}`);
-        if (bp) {
-          bp.className = `sp-budget-pill ${totSp === 66 ? "ok" : "warn"}`;
-          bp.textContent = totSp === 66 ? "66 / 66 SP" : `${totSp}/66`;
-        }
+        const rawV = parseInt(inp.value, 10);
+        applyClamped66SpSliderMove(list, ".ll-sp-range", "ll-sp", mIdx, mon, curObj, sk, rawV, minSp, maxSp);
       });
     });
   }
@@ -4470,7 +4716,7 @@
     td.title = `v*=${sc >= 0 ? "+" : ""}${sc.toFixed(3)} | T1 Back: ${(cellEv.best_t1_bench || []).join(" + ")} | ${cellEv.t1_opening || ""}`;
   }
 
-  function renderLeadLabPodium(res) {
+  function renderLeadLabPodium(res, opts) {
     const grid = $("ll-podium-grid");
     const t1List = $("ll-t1-podium-list");
     const t2List = $("ll-t2-counter-list");
@@ -4482,11 +4728,17 @@
 
     const llBetaHost = $("ll-beta-bar");
     if (llBetaHost) {
-      llBetaHost.innerHTML = renderQreBetaControlHtml("lead-lab");
-      bindQreBetaControl(llBetaHost, () => {
-        renderLeadLabPodium(res);
-        if (state.turnResults[state.currentTurn]) renderTurnPanel(state.turnResults[state.currentTurn]);
-      });
+      if (opts && opts.preserveBetaBar && llBetaHost.querySelector(".qre-beta-slider")) {
+        syncQreBetaBarInPlace(llBetaHost, state.qreBeta);
+      } else {
+        llBetaHost.innerHTML = renderQreBetaControlHtml("lead-lab");
+        bindQreBetaControl(llBetaHost, (evOpts) => {
+          renderLeadLabPodium(res, { preserveBetaBar: !!(evOpts && evOpts.fromDrag) });
+          if (state.turnResults[state.currentTurn]) {
+            renderTurnPanel(state.turnResults[state.currentTurn]);
+          }
+        });
+      }
     }
 
     const llLiveQre = getLeadLabLiveQre(res);
@@ -5576,6 +5828,17 @@
       const es = new EventSource(`/api/lead-lab/stream?job_id=${encodeURIComponent(meta.job_id)}`);
       ll.activeStream = es;
 
+      es.addEventListener("phase", (ev) => {
+        try {
+          const p = JSON.parse(ev.data);
+          if (p.phase === "saving" && $("ll-progress-text")) {
+            $("ll-progress-text").textContent = isEs
+              ? "Guardando matriz 90×90 en Lead Vault y calculando equilibrios globales..."
+              : "Saving 90×90 matrix to Lead Vault and solving global equilibria...";
+          }
+        } catch (_) {}
+      });
+
       es.addEventListener("cell", (ev) => {
         const d = JSON.parse(ev.data);
         updateLeadLabHeatmapCell(d);
@@ -5594,11 +5857,11 @@
         });
         renderLeadLabWorkersStrip(llWorkersLive);
 
-        const pct = Math.min(100, (Number(d.completed || 0) / Math.max(1, Number(d.total || 225))) * 100);
+        const pct = Math.min(100, (Number(d.completed || 0) / Math.max(1, Number(d.total || UI_CONFIG.DEFAULT_LEAD_PAIRS))) * 100);
         const modesPerCell =
           meta.total_lead_pairs > 0
             ? Math.round((meta.num_t1_modes * meta.num_t2_modes) / meta.total_lead_pairs)
-            : 36;
+            : UI_CONFIG.DEFAULT_MODES_PER_CELL;
         const modesDone = Number(d.completed || 0) * modesPerCell;
         const modesTotal = meta.num_t1_modes * meta.num_t2_modes;
         const wTag = d.compute_worker ? `[${d.compute_worker}] ` : "";
