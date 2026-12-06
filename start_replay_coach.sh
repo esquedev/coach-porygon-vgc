@@ -170,10 +170,11 @@ else
     echo "[3/4] All .venv dependencies verified (PyTorch, DuckDB, SciPy, NumPy, MiniRacer)."
 fi
 
-# 5. Parse optional --host, --port, and --no-browser arguments (--no-browser is launcher-only)
+# 5. Parse optional --host, --port, --no-browser, and --no-llm arguments
 STUDIO_HOST="127.0.0.1"
 STUDIO_PORT="8765"
 NO_BROWSER="${COACH_NO_BROWSER:-0}"
+NO_LLM="${COACH_NO_LLM:-0}"
 SERVER_ARGS=()
 
 while [ $# -gt 0 ]; do
@@ -202,6 +203,10 @@ while [ $# -gt 0 ]; do
             NO_BROWSER=1
             shift
             ;;
+        --no-llm)
+            NO_LLM=1
+            shift
+            ;;
         *)
             SERVER_ARGS+=("$1")
             shift
@@ -223,6 +228,41 @@ case "$URL_HOST" in
     *:*) URL_HOST="[${URL_HOST}]" ;;
 esac
 STUDIO_URL="http://${URL_HOST}:${STUDIO_PORT}/"
+
+# 5b. Auto-ensure Local LLM (Ollama + default model if none installed) without ever blocking Studio launch
+LLM_URL="${COACH_PORYGON_LLM_URL:-http://127.0.0.1:11434}"
+LLM_EXPLICIT_MODEL="${COACH_PORYGON_LLM_MODEL:-}"
+LLM_MODEL="${COACH_PORYGON_LLM_MODEL:-qwen2.5:3b-instruct}"
+if [ "$NO_LLM" != "1" ]; then
+    LLM_UP=0
+    if "$VENV_PY" -c "import sys, urllib.request; urllib.request.urlopen(sys.argv[1].rstrip('/') + '/api/tags', timeout=1.0)" "$LLM_URL" >/dev/null 2>&1; then
+        LLM_UP=1
+    elif command -v ollama >/dev/null 2>&1; then
+        echo "[LLM] Starting local Ollama daemon..."
+        nohup ollama serve >/dev/null 2>&1 &
+        for _ in $(seq 1 16); do
+            if "$VENV_PY" -c "import sys, urllib.request; urllib.request.urlopen(sys.argv[1].rstrip('/') + '/api/tags', timeout=0.6)" "$LLM_URL" >/dev/null 2>&1; then
+                LLM_UP=1
+                break
+            fi
+            sleep 0.5
+        done
+    else
+        echo "[LLM] Ollama not found (optional). Install: curl -fsSL https://ollama.com/install.sh | sh"
+        echo "      Studio will use grounded witness commentary automatically until Ollama is installed."
+    fi
+
+    if [ "$LLM_UP" = "1" ]; then
+        if ! "$VENV_PY" -c "import json, sys, urllib.request; d=json.loads(urllib.request.urlopen(sys.argv[1].rstrip('/')+'/api/tags', timeout=1.5).read().decode('utf-8','replace')); want=sys.argv[2]; explicit=bool(sys.argv[3]); names=[str(m.get('name') or m.get('model') or '') for m in (d.get('models') or []) if m.get('name') or m.get('model')]; ok=(any(want == n or (n.startswith(want.split(':')[0]+':') and want in n) for n in names) if explicit else bool(names)); sys.exit(0 if ok else 1)" "$LLM_URL" "$LLM_MODEL" "$LLM_EXPLICIT_MODEL" >/dev/null 2>&1; then
+            if command -v ollama >/dev/null 2>&1; then
+                echo "[LLM] Pulling ${LLM_MODEL} once for local VGC commentary..."
+                ollama pull "$LLM_MODEL" || echo "[WARN] Could not pull ${LLM_MODEL}; Studio will use deterministic witness fallback."
+            fi
+        else
+            echo "[LLM] Ollama ready (${LLM_URL})."
+        fi
+    fi
+fi
 
 # 6. Schedule non-blocking browser open once server responds (argv-safe, zero quote injection)
 if [ "$NO_BROWSER" != "1" ]; then

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Deterministic Sprite & Item Slug Map Builder for Regulation M-C.
+"""Deterministic Sprite & Item Slug Map Builder for Regulation M-C & Regulation M-D.
 
 Scans `assets/sprites/`, `assets/items/`, and `assets/megastones/` and cross-references
-`src/engine/data/showdown/pokedex.jsonl` and `items.jsonl` to generate `assets/slug_map.json`.
+versioned DuckDB catalogs (`src/engine/data/showdown/reg_mc/` and `src/engine/data/showdown/reg_md/`)
+to generate `assets/slug_map.json`.
 Guarantees 100% deterministic resolution of all legal Champions Pokémon species
 (including Mega Evolutions, regional formes, and gender variants) and held items
 without fuzzy-matching collisions (e.g., never mapping base Garchomp to Mega Garchomp).
@@ -89,6 +90,8 @@ EXPLICIT_SPECIES_FILE_OVERRIDES: Dict[str, str] = {
     "mimikyubusted": "mimikyu-busted.png",
     "polteageistantique": "polteageist-antique.png",
     "sinistchamasterpiece": "sinistcha-masterpiece.png",
+    "tatsugiricurlymega": "tatsugiri-mega.png",
+    "tatsugiri-curly-mega": "tatsugiri-mega.png",
     "vivillonfancy": "vivillon-fancy.png",
     "vivillonpokeball": "vivillon-pokeball.png",
 }
@@ -133,9 +136,9 @@ def build_slug_map() -> Dict[str, Dict[str, str]]:
         if title_dash and title_dash not in species_map:
             species_map[title_dash] = rel_path
 
-    # 2. Register all Pokédex entries with strict precedence
-    pokedex_path = SHOWDOWN_DIR / "pokedex.jsonl"
-    if pokedex_path.exists():
+    # 2. Register all Pokédex entries across all versioned regulation snapshots (reg_mc, reg_md, ...)
+    pokedex_paths = sorted(SHOWDOWN_DIR.glob("reg_*/pokedex.jsonl"))
+    for pokedex_path in pokedex_paths:
         with open(pokedex_path, encoding="utf-8") as f:
             for line in f:
                 if not line.strip():
@@ -215,8 +218,10 @@ def build_slug_map() -> Dict[str, Dict[str, str]]:
         if title_ms and title_ms not in items_map:
             items_map[title_ms] = rel_path
 
-    items_jsonl = SHOWDOWN_DIR / "items.jsonl"
-    if items_jsonl.exists():
+    item_jsonl_paths = sorted(SHOWDOWN_DIR.glob("reg_*/items.jsonl"))
+    if not item_jsonl_paths and (SHOWDOWN_DIR / "items.jsonl").exists():
+        item_jsonl_paths = [SHOWDOWN_DIR / "items.jsonl"]
+    for items_jsonl in item_jsonl_paths:
         with open(items_jsonl, encoding="utf-8") as f:
             for line in f:
                 if not line.strip():

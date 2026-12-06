@@ -61,8 +61,8 @@ class TestRegMCMechanicsAndTiling(unittest.TestCase):
         cls.state_machine = VgcTensorStateMachine(backend="torch", device="cpu")
 
     def test_01_standalone_decoupling_and_schema_dimensions(self) -> None:
-        """Verify vgc_tensor_core has zero imports from engine.inference and uses 96/60 dims."""
-        self.assertEqual(MON_DIM, 96)
+        """Verify vgc_tensor_core has zero imports from engine.inference and uses 98/60 dims."""
+        self.assertEqual(MON_DIM, 98)
         self.assertEqual(MOVE_DIM, 60)
 
         core_dir = SRC_DIR / "engine" / "vgc_tensor_core"

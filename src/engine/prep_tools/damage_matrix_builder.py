@@ -329,6 +329,19 @@ def build_damage_matrix_payload(
     all_moves_out: List[Dict[str, Any]] = []
     sprite_keys_needed: List[str] = []
 
+    # Detect team-wide Fairy Aura (e.g. Floette-Mega) so Fairy calcs reflect live Aura presence
+    team_has_fairy_aura = False
+    for mon in team_mons:
+        if (mon.ability or "").strip().lower() == "fairy aura":
+            team_has_fairy_aura = True
+            break
+        b_dex = query_pokedex_entry(mon.species)
+        if b_dex is not None:
+            m_dex = resolve_mega_form_for_item(b_dex["name"], mon.item)
+            if m_dex is not None and any((ab or "").lower() == "fairy aura" for ab in (m_dex.get("abilities") or [])):
+                team_has_fairy_aura = True
+                break
+
     # Execution descriptors for batched SmogonChampionsCalc
     # Each task records: (form_move_key, def_idx, prof_key, weather, terrain, single_flag, seed_flag)
     batch_requests: List[DamageCalcRequest] = []
@@ -540,6 +553,7 @@ def build_damage_matrix_payload(
                                         game_type="Singles" if use_singles_for_ef else "Doubles",
                                         weather=WEATHER_TO_SMOGON[w_key],
                                         terrain=TERRAIN_TO_SMOGON[t_key],
+                                        is_fairy_aura=bool(team_has_fairy_aura or defender.top_ability == "Fairy Aura"),
                                     )
                                     for p_key in unique_prof_keys:
                                         prof = defender.profiles[p_key]

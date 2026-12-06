@@ -15,9 +15,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 import re
+import threading
 from typing import Any, Dict, List, Optional, Set
 
-from engine.db_registry import VGCDataRegistry, get_registry
+from engine.db_registry import (
+    VGCDataRegistry,
+    get_active_regulation,
+    get_registry,
+    normalize_regulation_id,
+)
 
 
 def _normalize_text(text: str) -> str:
@@ -247,12 +253,27 @@ class TournamentUsageRepository:
         )
 
 
-_SHARED_REPOSITORY: Optional[TournamentUsageRepository] = None
+_REPOSITORY_LOCK = threading.Lock()
+_REPOSITORY_INSTANCES: Dict[str, TournamentUsageRepository] = {}
 
 
-def get_tournament_repository() -> TournamentUsageRepository:
-    """Return a singleton TournamentUsageRepository instance backed by VGCDataRegistry."""
-    global _SHARED_REPOSITORY
-    if _SHARED_REPOSITORY is None:
-        _SHARED_REPOSITORY = TournamentUsageRepository()
-    return _SHARED_REPOSITORY
+def reset_tournament_repository_cache(regulation: Optional[str] = None) -> None:
+    """Clear cached `TournamentUsageRepository` instances for one or all regulations."""
+    with _REPOSITORY_LOCK:
+        if regulation is None:
+            _REPOSITORY_INSTANCES.clear()
+        else:
+            _REPOSITORY_INSTANCES.pop(normalize_regulation_id(regulation), None)
+
+
+def get_tournament_repository(
+    regulation: Optional[str] = None,
+) -> TournamentUsageRepository:
+    """Return a thread-safe per-regulation TournamentUsageRepository backed by VGCDataRegistry."""
+    reg_id = normalize_regulation_id(regulation or get_active_regulation())
+    with _REPOSITORY_LOCK:
+        repo = _REPOSITORY_INSTANCES.get(reg_id)
+        if repo is None:
+            repo = TournamentUsageRepository(registry=get_registry(reg_id))
+            _REPOSITORY_INSTANCES[reg_id] = repo
+        return repo

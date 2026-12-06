@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -197,6 +198,22 @@ ITEM_NAME_TO_ID: Dict[str, ItemID] = {
     "brightpowder": ItemID.BRIGHT_POWDER,
     "quick claw": ItemID.QUICK_CLAW,
     "quickclaw": ItemID.QUICK_CLAW,
+    "choice band": ItemID.CHOICE_BAND,
+    "choiceband": ItemID.CHOICE_BAND,
+    "choice specs": ItemID.CHOICE_SPECS,
+    "choicespecs": ItemID.CHOICE_SPECS,
+    "assault vest": ItemID.ASSAULT_VEST,
+    "assaultvest": ItemID.ASSAULT_VEST,
+    "weakness policy": ItemID.WEAKNESS_POLICY,
+    "weaknesspolicy": ItemID.WEAKNESS_POLICY,
+    "flame orb": ItemID.FLAME_ORB,
+    "flameorb": ItemID.FLAME_ORB,
+    "toxic orb": ItemID.TOXIC_ORB,
+    "toxicorb": ItemID.TOXIC_ORB,
+    "adrenaline orb": ItemID.ADRENALINE_ORB,
+    "adrenalineorb": ItemID.ADRENALINE_ORB,
+    "mirror herb": ItemID.MIRROR_HERB,
+    "mirrorherb": ItemID.MIRROR_HERB,
 }
 ITEM_NAME_TO_BOOST_TYPE: Dict[str, int] = {}
 for _tb_item, _tb_type_idx in TYPE_BOOST_ITEM_TO_TYPE_IDX.items():
@@ -408,7 +425,50 @@ ABILITY_NAME_TO_ID: Dict[str, AbilityID] = {
     "disguise": AbilityID.DISGUISE,
     "water bubble": AbilityID.WATER_BUBBLE,
     "waterbubble": AbilityID.WATER_BUBBLE,
+    "commander": AbilityID.COMMANDER,
+    "water compaction": AbilityID.WATER_COMPACTION,
+    "watercompaction": AbilityID.WATER_COMPACTION,
+    "special order": AbilityID.SPECIAL_ORDER,
+    "specialorder": AbilityID.SPECIAL_ORDER,
+    "costar": AbilityID.COSTAR,
+    "transistor": AbilityID.TRANSISTOR,
+    "dragon's maw": AbilityID.DRAGONS_MAW,
+    "dragons maw": AbilityID.DRAGONS_MAW,
+    "dragonsmaw": AbilityID.DRAGONS_MAW,
+    "storm drain": AbilityID.STORM_DRAIN,
+    "stormdrain": AbilityID.STORM_DRAIN,
+    "download": AbilityID.DOWNLOAD,
+    "toxic boost": AbilityID.TOXIC_BOOST,
+    "toxicboost": AbilityID.TOXIC_BOOST,
+    "water veil": AbilityID.WATER_VEIL,
+    "waterveil": AbilityID.WATER_VEIL,
+    "slow start": AbilityID.SLOW_START,
+    "slowstart": AbilityID.SLOW_START,
+    "supreme overlord": AbilityID.SUPREME_OVERLORD,
+    "supremeoverlord": AbilityID.SUPREME_OVERLORD,
+    "weak armor": AbilityID.WEAK_ARMOR,
+    "weakarmor": AbilityID.WEAK_ARMOR,
+    "heatproof": AbilityID.HEATPROOF,
+    "reckless": AbilityID.RECKLESS,
+    "magic guard": AbilityID.MAGIC_GUARD,
+    "magicguard": AbilityID.MAGIC_GUARD,
+    "cud chew": AbilityID.CUD_CHEW,
+    "cudchew": AbilityID.CUD_CHEW,
 }
+
+
+def _infer_commanded_form_code(species_name: str) -> float:
+    """Return Commander host/Tatsugiri form code (-1.0 Dondozo, 1/2/3 Curly/Droopy/Stretchy, 0.0 else)."""
+    s_lower = str(species_name or "").lower()
+    if "dondozo" in s_lower:
+        return -1.0
+    if "tatsugiri" in s_lower:
+        if "droopy" in s_lower:
+            return 2.0
+        if "stretchy" in s_lower:
+            return 3.0
+        return 1.0
+    return 0.0
 
 
 # Variable-BP moves where Showdown stores basePower: 0 because BP depends on weight/speed
@@ -555,15 +615,39 @@ class ShowdownTensorCompiler:
         self.tables: BilinearLookupTables = tables or build_bilinear_lookup_tables(device=device)
         self.backend: str = backend or self.tables.backend
         self.device: Any = self.tables.device
-        self.registry: VGCDataRegistry = registry or get_registry()
+        self._pinned_registry: Optional[VGCDataRegistry] = registry
         self.repo: Optional[Any] = repo
+        self._sync_lock = threading.RLock()
+        self._loaded_regulation: str = ""
 
         # Index all Showdown move rows and Mega Stones from in-memory DuckDB
         self._moves_by_id: Dict[str, Dict[str, Any]] = {}
         self._move_vector_cache: Dict[str, np.ndarray] = {}
         self._mega_stones_lower: set[str] = set()
-        self._load_duckdb_moves()
-        self._load_duckdb_mega_stones()
+        self._ensure_regulation_synced()
+
+    @property
+    def registry(self) -> VGCDataRegistry:
+        """Return pinned or active-regulation `VGCDataRegistry`."""
+        return self._pinned_registry or get_registry()
+
+    def _ensure_regulation_synced(self) -> None:
+        """Reload DuckDB move/Mega Stone caches if active regulation switched."""
+        reg = self.registry
+        reg_key = str(getattr(reg, "regulation", "reg_mc"))
+        if reg_key == self._loaded_regulation:
+            return
+        with self._sync_lock:
+            reg = self.registry
+            reg_key = str(getattr(reg, "regulation", "reg_mc"))
+            if reg_key == self._loaded_regulation:
+                return
+            self._moves_by_id.clear()
+            self._move_vector_cache.clear()
+            self._mega_stones_lower.clear()
+            self._load_duckdb_moves()
+            self._load_duckdb_mega_stones()
+            self._loaded_regulation = reg_key
 
     def _load_duckdb_mega_stones(self) -> None:
         """Load legal Mega Stone names directly from DuckDB `pokedex` view (`requiredItem`)."""
@@ -580,6 +664,7 @@ class ShowdownTensorCompiler:
         """Return True if `item_raw` is a legal Mega Stone in DuckDB."""
         if not item_raw:
             return False
+        self._ensure_regulation_synced()
         low = item_raw.strip().lower()
         return low in self._mega_stones_lower or _to_id(low) in self._mega_stones_lower
 
@@ -609,6 +694,7 @@ class ShowdownTensorCompiler:
         `willCrit`, `stallingMove`, `multihit`, `overrideOffensiveStat`,
         `overrideDefensiveStat`) into the 56-channel `MoveIdx` representation.
         """
+        self._ensure_regulation_synced()
         if isinstance(move_spec, CompiledMove):
             move_name = move_spec.name
             overrides: Dict[str, Any] = {}
@@ -641,7 +727,8 @@ class ShowdownTensorCompiler:
         return vec
 
     def compile_all_showdown_moves(self) -> Dict[str, np.ndarray]:
-        """Programmatically compile all 564 Showdown moves in DuckDB into 56-float vectors."""
+        """Programmatically compile all Showdown moves in DuckDB into `MOVE_DIM`-float vectors."""
+        self._ensure_regulation_synced()
         result: Dict[str, np.ndarray] = {}
         for m_id, row in self._moves_by_id.items():
             canonical_name = str(row.get("name") or m_id)
@@ -1056,6 +1143,10 @@ class ShowdownTensorCompiler:
             return FieldOpID.THROAT_CHOP
         if move_id == "glaiverush":
             return FieldOpID.GLAIVE_RUSH
+        if move_id == "orderup":
+            return FieldOpID.ORDER_UP
+        if move_id in ("eruption", "waterspout", "dragonenergy"):
+            return FieldOpID.HP_SCALED_POWER
         if move_id == "charge":
             return FieldOpID.CHARGE
         if move_id in ("phantomforce", "shadowforce", "fly", "dig", "bounce", "dive"):
@@ -1130,6 +1221,7 @@ class ShowdownTensorCompiler:
 
     def compile_turn_state(self, turn_state: TurnState) -> CompiledBattleState:
         """Compile a `TurnState` (`trainer_1` vs `trainer_2`) directly into `[24]`, `[8, 87]`, and `[8, 4, 59]` tensors."""
+        self._ensure_regulation_synced()
         f_np = np.zeros((FIELD_DIM,), dtype=np.float32)
 
         # Weather & Terrain One-Hot
@@ -1215,6 +1307,7 @@ class ShowdownTensorCompiler:
         mon: Optional[CompiledPokemonState],
     ) -> Tuple[np.ndarray, np.ndarray, str, Tuple[str, ...]]:
         """Compile a `CompiledPokemonState` into its 87-float `MonIdx` vector and `[4, 59]` `MoveIdx` matrix."""
+        self._ensure_regulation_synced()
         p_vec = np.zeros((MON_DIM,), dtype=np.float32)
         m_mat = np.zeros((MOVES_PER_MON, MOVE_DIM), dtype=np.float32)
 
@@ -1307,6 +1400,10 @@ class ShowdownTensorCompiler:
             if (ability_id == AbilityID.DISGUISE and "busted" not in str(mon.species or "").lower())
             else 0.0
         )
+        p_vec[MonIdx.COMMANDING_FLAG] = 1.0 if getattr(mon, "commanding", False) else 0.0
+        p_vec[MonIdx.COMMANDED_FORM] = float(
+            getattr(mon, "commanded_form", _infer_commanded_form_code(str(mon.species or "")))
+        )
         p_vec[MonIdx.ITEM_BOOST_TYPE] = float(
             ITEM_NAME_TO_BOOST_TYPE.get(
                 item_lower,
@@ -1379,6 +1476,7 @@ class ShowdownTensorCompiler:
         """Compile a single Pokémon specification dictionary into its 87-float Roster Vector (`MonIdx`)
         and its [4, 59] Move Matrix (`MoveIdx`).
         """
+        self._ensure_regulation_synced()
         p_vec = np.zeros((MON_DIM,), dtype=np.float32)
         m_mat = np.zeros((MOVES_PER_MON, MOVE_DIM), dtype=np.float32)
 
@@ -1464,6 +1562,10 @@ class ShowdownTensorCompiler:
         )
         p_vec[MonIdx.DISGUISE_INTACT] = float(mon_spec.get("disguise_intact", disguise_default))
         p_vec[MonIdx.LAST_MOVE_FAILED] = float(mon_spec.get("last_move_failed", 0.0))
+        p_vec[MonIdx.COMMANDING_FLAG] = float(mon_spec.get("commanding_flag", 0.0))
+        p_vec[MonIdx.COMMANDED_FORM] = float(
+            mon_spec.get("commanded_form", _infer_commanded_form_code(str(mon_spec.get("species", ""))))
+        )
         p_vec[MonIdx.CHARGED_MOVE_IDX] = float(mon_spec.get("charged_move_idx", 0.0))
         p_vec[MonIdx.SEMI_INVULN] = float(mon_spec.get("semi_invuln", 0.0))
         p_vec[MonIdx.THROAT_CHOP_TURNS] = float(mon_spec.get("throat_chop_turns", 0.0))
@@ -1525,6 +1627,7 @@ class ShowdownTensorCompiler:
         """Compile a full 8-slot VGC battle state into aligned Field [24], Roster [8, 87],
         and Moves [8, 4, 59] tensors on the active device.
         """
+        self._ensure_regulation_synced()
         f_spec = field_spec or {}
         f_np = np.zeros((FIELD_DIM,), dtype=np.float32)
 

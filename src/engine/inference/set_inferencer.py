@@ -219,6 +219,7 @@ class PokemonSPInference:
     hp_tick_obs_count: int = 0
     soft_fallback_used: bool = False
     notes: List[str] = field(default_factory=list)
+    revealed_clues: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -237,6 +238,7 @@ class PokemonSPInference:
             "hp_tick_obs_count": self.hp_tick_obs_count,
             "soft_fallback_used": self.soft_fallback_used,
             "notes": list(self.notes),
+            "revealed_clues": dict(self.revealed_clues),
         }
 
 
@@ -251,6 +253,7 @@ class SeriesSPInferenceReport:
     primary_sets: Dict[str, ParsedPokemon]
     total_smogon_calcs: int = 0
     elapsed_ms: float = 0.0
+    closed_sheet_inferred: bool = False
 
     def validate_user_spreads(
         self,
@@ -321,6 +324,7 @@ class SeriesSPInferenceReport:
             "games_pooled": self.games_pooled,
             "total_smogon_calcs": self.total_smogon_calcs,
             "elapsed_ms": round(self.elapsed_ms, 2),
+            "closed_sheet_inferred": bool(self.closed_sheet_inferred),
             "pokemon": [inf.to_dict() for inf in self.pokemon_inferences.values()],
             "paste_text": self.build_paste(),
         }
@@ -334,22 +338,30 @@ class OpponentSetInferencer:
         registry: Optional[VGCDataRegistry] = None,
         calc: Optional[SmogonChampionsCalc] = None,
     ) -> None:
-        self.registry = registry or get_registry()
+        self._pinned_registry: Optional[VGCDataRegistry] = registry
         self.calc = calc or get_champions_calc()
-        self._move_cat_cache: Dict[str, str] = {}
-        self._base_stats_cache: Dict[str, Dict[str, int]] = {}
+        self._move_cat_cache: Dict[Tuple[str, str], str] = {}
+        self._base_stats_cache: Dict[Tuple[str, str], Dict[str, int]] = {}
+
+    @property
+    def registry(self) -> VGCDataRegistry:
+        """Return pinned or active-regulation `VGCDataRegistry`."""
+        return self._pinned_registry or get_registry()
 
     # ------------------------------------------------------------------
     # Mechanics Lookups via DuckDB (No tournament_team_slots dependency!)
     # ------------------------------------------------------------------
 
     def _get_base_stats(self, species: str) -> Dict[str, int]:
+        reg = self.registry
+        reg_key = str(getattr(reg, "regulation", "reg_mc"))
         key = species.strip()
-        if key in self._base_stats_cache:
-            return self._base_stats_cache[key]
-        row = self.registry.get_pokemon(key)
+        cache_key = (reg_key, key)
+        if cache_key in self._base_stats_cache:
+            return self._base_stats_cache[cache_key]
+        row = reg.get_pokemon(key)
         if not row and "-Mega" in key:
-            row = self.registry.get_pokemon(key.split("-Mega")[0])
+            row = reg.get_pokemon(key.split("-Mega")[0])
         if row:
             bs = {
                 "hp": int(row.get("hp") or 80),
@@ -361,15 +373,18 @@ class OpponentSetInferencer:
             }
         else:
             bs = {"hp": 80, "atk": 80, "def": 80, "spa": 80, "spd": 80, "spe": 80}
-        self._base_stats_cache[key] = bs
+        self._base_stats_cache[cache_key] = bs
         return bs
 
     def _get_move_category(self, move_name: str) -> str:
-        if move_name in self._move_cat_cache:
-            return self._move_cat_cache[move_name]
-        row = self.registry.get_move(move_name)
+        reg = self.registry
+        reg_key = str(getattr(reg, "regulation", "reg_mc"))
+        cache_key = (reg_key, move_name)
+        if cache_key in self._move_cat_cache:
+            return self._move_cat_cache[cache_key]
+        row = reg.get_move(move_name)
         cat = str(row.get("category") or "Status") if row else "Status"
-        self._move_cat_cache[move_name] = cat
+        self._move_cat_cache[cache_key] = cat
         return cat
 
     def _resolve_species_in_dict(
@@ -396,6 +411,577 @@ class OpponentSetInferencer:
     # Public Entry Points (Bo1 & Bo3 Unified)
     # ------------------------------------------------------------------
 
+    def synthesize_closed_sheet_ots(
+        self,
+        replays: Sequence[Any],
+        trainer_1_sets: Optional[Dict[str, ParsedPokemon]] = None,
+        partial_ots_sets: Optional[Dict[str, ParsedPokemon]] = None,
+    ) -> Tuple[Dict[str, ParsedPokemon], Dict[str, Dict[str, Any]]]:
+        """Synthesize legal closed-sheet opponent OTS sets from replay clues + active DuckDB priors.
+
+        Locks every move, item, Mega Stone, and base ability observed in the replay log, then fills
+        unrevealed slots deterministically via active-regulation DuckDB `tournament_team_slots` and
+        `TopNMetaSnapshot` priors while enforcing Item Clause, at most 1 Mega Stone, legal learnsets,
+        Assault Vest / Choice status exclusions, and speed-bound `+Spe` nature upgrades.
+
+        Args:
+            replays: Sequence of parsed Bo1/Bo3 replays containing preview, brought, and clue fields.
+            trainer_1_sets: Optional `trainer_1` 66-SP sets for speed-bound nature upgrade checks.
+            partial_ots_sets: Optional partial OTS sets supplied by the user to seed known fields.
+
+        Returns:
+            Tuple `(synthesized_sets_by_species, revealed_clues_by_norm)`.
+        """
+        from engine.inference.tournament_db import get_tournament_repository
+        from engine.prep_tools.meta_snapshot import (
+            NATURE_MODS,
+            get_nature_multiplier,
+            get_top_n_meta_snapshot,
+        )
+
+        repo = get_tournament_repository()
+        reg = self.registry
+        try:
+            meta_snap = get_top_n_meta_snapshot(top_n=100, registry=reg)
+        except Exception:
+            meta_snap = None
+
+        meta_by_norm: Dict[str, Any] = {}
+        if meta_snap is not None:
+            for entry in meta_snap.entries:
+                meta_by_norm[_norm_id(entry.species)] = entry
+
+        # 1. Gather ordered opponent species (up to 6) + pooled battle-revealed clues
+        ordered_species: List[str] = []
+        seen_norm: Set[str] = set()
+        brought_norms: Set[str] = set()
+        clues_by_norm: Dict[str, Dict[str, Any]] = {}
+
+        def _ensure_species(raw_sp: str) -> Optional[str]:
+            if not raw_sp or not str(raw_sp).strip():
+                return None
+            clean_base = str(raw_sp).strip().split("-Mega")[0]
+            canon = repo.resolve_species_name(clean_base)
+            if "-Mega" in canon:
+                canon = canon.split("-Mega")[0]
+            nk = _norm_id(canon)
+            if not nk:
+                return None
+            if nk not in seen_norm:
+                seen_norm.add(nk)
+                ordered_species.append(canon)
+            clues_by_norm.setdefault(
+                nk,
+                {
+                    "species": canon,
+                    "brought": False,
+                    "item": None,
+                    "ability": None,
+                    "nature": None,
+                    "moves": [],
+                    "mega_observed": False,
+                    "used_status_move": False,
+                    "used_protect_move": False,
+                    "multi_move_without_switch": False,
+                },
+            )
+            return nk
+
+        # Seed from partial OTS first if provided
+        for pm in (partial_ots_sets or {}).values():
+            nk = _ensure_species(pm.base_species or pm.species)
+            if nk is None:
+                continue
+            cl = clues_by_norm[nk]
+            if pm.initial_item or pm.item:
+                cl["item"] = pm.initial_item or pm.item
+            if pm.ability:
+                cl["ability"] = pm.ability
+            if pm.nature:
+                cl["nature"] = pm.nature
+            for mv in pm.moves or []:
+                cmv = repo.canonical_move_name(mv)
+                if cmv and cmv not in cl["moves"] and len(cl["moves"]) < 4:
+                    cl["moves"].append(cmv)
+
+        all_speed_obs: List[SpeedObservation] = []
+        for rep in replays or []:
+            all_speed_obs.extend(getattr(rep, "speed_observations", []) or [])
+            for sp in getattr(rep, "trainer_2_preview", []) or []:
+                _ensure_species(sp)
+            for sp in getattr(rep, "trainer_2_brought", []) or []:
+                nk = _ensure_species(sp)
+                if nk:
+                    brought_norms.add(nk)
+                    clues_by_norm[nk]["brought"] = True
+            # Harvest explicit battle-revealed sets from protocol_parser
+            rev_sets = getattr(rep, "trainer_2_revealed_sets", None) or {}
+            for pm in rev_sets.values():
+                nk = _ensure_species(pm.base_species or pm.species)
+                if nk is None:
+                    continue
+                cl = clues_by_norm[nk]
+                cl["brought"] = True
+                if pm.initial_item or pm.item:
+                    if not cl["item"]:
+                        cl["item"] = pm.initial_item or pm.item
+                if pm.ability and not cl["ability"]:
+                    cl["ability"] = pm.ability
+                if pm.is_mega:
+                    cl["mega_observed"] = True
+                for mv in pm.moves or []:
+                    cmv = repo.canonical_move_name(mv)
+                    if cmv and cmv not in cl["moves"] and len(cl["moves"]) < 4:
+                        cl["moves"].append(cmv)
+            # Also scan turn snapshots as fallback if replay came from non-protocol fixture
+            prev_active_move: Dict[str, Optional[str]] = {}
+            for snap in getattr(rep, "turns", []) or []:
+                t2_state = getattr(getattr(snap, "battle_state", None), "trainer_2", None)
+                if t2_state is None:
+                    continue
+                for pm in (t2_state.pokemon_sets or {}).values():
+                    nk = _ensure_species(pm.base_species or pm.species)
+                    if nk is None:
+                        continue
+                    cl = clues_by_norm[nk]
+                    if pm.is_mega:
+                        cl["mega_observed"] = True
+                    it_obs = pm.initial_item or pm.item
+                    if it_obs and not cl["item"]:
+                        cl["item"] = it_obs
+                    if pm.ability and not pm.is_mega and not cl["ability"]:
+                        cl["ability"] = pm.ability
+                    for mv in pm.moves or []:
+                        cmv = repo.canonical_move_name(mv)
+                        if cmv and cmv not in cl["moves"] and len(cl["moves"]) < 4:
+                            cl["moves"].append(cmv)
+                for sl_attr in ("trainer_2_slot_a_action", "trainer_2_slot_b_action"):
+                    act = getattr(snap, sl_attr, None)
+                    if act is not None and getattr(act, "kind", "") == "move" and getattr(act, "move_name", None):
+                        sp_act = getattr(act, "species", "") or ""
+                        nk = _ensure_species(sp_act)
+                        if nk:
+                            cl = clues_by_norm[nk]
+                            cmv = repo.canonical_move_name(act.move_name)
+                            if cmv and cmv not in cl["moves"] and len(cl["moves"]) < 4:
+                                cl["moves"].append(cmv)
+                            if getattr(act, "used_mega", False):
+                                cl["mega_observed"] = True
+                            prev_mv = prev_active_move.get(nk)
+                            if prev_mv and cmv and prev_mv != cmv:
+                                cl["multi_move_without_switch"] = True
+                            prev_active_move[nk] = cmv
+                    elif act is not None and getattr(act, "kind", "") == "switch":
+                        sp_act = getattr(act, "species", "") or ""
+                        nk = _norm_id(sp_act.split("-Mega")[0])
+                        prev_active_move.pop(nk, None)
+
+        if not ordered_species:
+            raise MissingOTSError(
+                "Opponent Open Team Sheet (OTS) is required and no Team Preview Pokémon were "
+                "found in the replay to synthesize closed-sheet sets."
+            )
+
+        ordered_species = ordered_species[:6]
+
+        # Classify revealed moves for Assault Vest / Choice item consistency
+        protect_moves = {
+            "Protect", "Detect", "Spiky Shield", "King's Shield",
+            "Obstruct", "Silk Trap", "Burning Bulwark", "Baneful Bunker",
+        }
+        for sp in ordered_species:
+            nk = _norm_id(sp)
+            cl = clues_by_norm[nk]
+            for mv in cl["moves"]:
+                mv_entry = repo.get_move_entry(mv)
+                if str(mv_entry.get("category") or "") == "Status":
+                    cl["used_status_move"] = True
+                if mv in protect_moves:
+                    cl["used_protect_move"] = True
+
+        # 2. Query active DuckDB `tournament_team_slots` weighted priors per species
+        db_item_priors: Dict[str, List[str]] = {}
+        db_ability_priors: Dict[str, List[str]] = {}
+        db_nature_priors: Dict[str, List[str]] = {}
+        db_move_priors: Dict[str, List[str]] = {}
+
+        def _query_species_priors(base_sp: str) -> None:
+            nk = _norm_id(base_sp)
+            megas = repo.base_to_mega_species.get(base_sp, [])
+            sp_variants = [base_sp] + list(megas)
+            placeholders = ", ".join("?" for _ in sp_variants)
+            try:
+                it_rows = reg.query(
+                    f"""
+                    SELECT item, SUM(weight) AS w
+                    FROM tournament_team_slots
+                    WHERE species IN ({placeholders}) AND item IS NOT NULL AND TRIM(item) != ''
+                    GROUP BY item
+                    ORDER BY w DESC, item ASC
+                    LIMIT 12
+                    """,
+                    sp_variants,
+                )
+                db_item_priors[nk] = [str(r["item"]).strip() for r in it_rows if r.get("item")]
+
+                ab_rows = reg.query(
+                    f"""
+                    SELECT ability, SUM(weight) AS w
+                    FROM tournament_team_slots
+                    WHERE species IN ({placeholders}) AND ability IS NOT NULL AND TRIM(ability) != ''
+                    GROUP BY ability
+                    ORDER BY w DESC, ability ASC
+                    LIMIT 6
+                    """,
+                    sp_variants,
+                )
+                db_ability_priors[nk] = [str(r["ability"]).strip() for r in ab_rows if r.get("ability")]
+
+                nat_rows = reg.query(
+                    f"""
+                    SELECT nature, SUM(weight) AS w
+                    FROM tournament_team_slots
+                    WHERE species IN ({placeholders}) AND nature IS NOT NULL AND TRIM(nature) != ''
+                    GROUP BY nature
+                    ORDER BY w DESC, nature ASC
+                    LIMIT 6
+                    """,
+                    sp_variants,
+                )
+                db_nature_priors[nk] = [str(r["nature"]).strip() for r in nat_rows if r.get("nature")]
+
+                mv_rows = reg.query(
+                    f"""
+                    SELECT mv, SUM(weight) AS w
+                    FROM (
+                        SELECT UNNEST(moves) AS mv, weight
+                        FROM tournament_team_slots
+                        WHERE species IN ({placeholders})
+                    )
+                    WHERE mv IS NOT NULL AND TRIM(mv) != ''
+                    GROUP BY mv
+                    ORDER BY w DESC, mv ASC
+                    LIMIT 16
+                    """,
+                    sp_variants,
+                )
+                db_move_priors[nk] = [
+                    repo.canonical_move_name(str(r["mv"]).strip())
+                    for r in mv_rows
+                    if r.get("mv")
+                ]
+            except Exception:
+                db_item_priors.setdefault(nk, [])
+                db_ability_priors.setdefault(nk, [])
+                db_nature_priors.setdefault(nk, [])
+                db_move_priors.setdefault(nk, [])
+
+        for sp in ordered_species:
+            _query_species_priors(sp)
+
+        mega_stone_norms: Set[str] = {_norm_id(st) for st in repo.mega_stone_to_species.keys()}
+        legal_item_by_norm: Dict[str, str] = {_norm_id(k): k for k in repo.items.keys()}
+        choice_items = {"Choice Band", "Choice Specs", "Choice Scarf"}
+        fallback_items = [
+            "Focus Sash", "Sitrus Berry", "Leftovers", "Life Orb",
+            "Safety Goggles", "Covert Cloak", "Clear Amulet", "Rocky Helmet",
+            "Mental Herb", "Assault Vest", "Choice Scarf", "Choice Specs",
+            "Choice Band", "Loaded Dice", "Weakness Policy", "White Herb",
+        ]
+
+        # Helper to find the Mega Stone for a species if one exists in active regulation
+        def _stones_for_species(base_sp: str) -> List[str]:
+            stones: List[str] = []
+            megas = set(repo.base_to_mega_species.get(base_sp, []))
+            for stone_name, target_mega in repo.mega_stone_to_species.items():
+                if target_mega in megas and stone_name in repo.items and stone_name not in stones:
+                    stones.append(stone_name)
+            return stones
+
+        def _meta_entry_for(base_sp: str) -> Any:
+            e = meta_by_norm.get(_norm_id(base_sp))
+            if e is not None:
+                return e
+            for msp in repo.base_to_mega_species.get(base_sp, []):
+                me = meta_by_norm.get(_norm_id(msp))
+                if me is not None:
+                    return me
+            return None
+
+        # 3. Assign items (Pass A: Lock revealed items & Mega Stone; Pass B: Item-Clause priors)
+        assigned_item: Dict[str, Optional[str]] = {}
+        used_items_norm: Set[str] = set()
+        team_has_mega = False
+
+        # Pass A: lock revealed items / observed Mega Evolutions
+        for sp in ordered_species:
+            nk = _norm_id(sp)
+            cl = clues_by_norm[nk]
+            rev_it = cl["item"]
+            if rev_it:
+                canon_it = legal_item_by_norm.get(_norm_id(rev_it), rev_it)
+                assigned_item[nk] = canon_it
+                used_items_norm.add(_norm_id(canon_it))
+                if _norm_id(canon_it) in mega_stone_norms:
+                    team_has_mega = True
+            elif cl["mega_observed"]:
+                stones = _stones_for_species(sp)
+                if stones:
+                    assigned_item[nk] = stones[0]
+                    used_items_norm.add(_norm_id(stones[0]))
+                    team_has_mega = True
+
+        # Pass B: fill unrevealed items (brought mons first so main 4 get preferred priors)
+        unassigned_order = sorted(
+            [sp for sp in ordered_species if _norm_id(sp) not in assigned_item],
+            key=lambda s: (0 if _norm_id(s) in brought_norms else 1, ordered_species.index(s)),
+        )
+        for sp in unassigned_order:
+            nk = _norm_id(sp)
+            cl = clues_by_norm[nk]
+            m_entry = _meta_entry_for(sp)
+            cand_items: List[str] = []
+            cand_items.extend(db_item_priors.get(nk, []))
+            if m_entry is not None:
+                for it_rec in getattr(m_entry, "top_items", ()) or ():
+                    nm = str(it_rec.get("name") or "").strip() if isinstance(it_rec, dict) else ""
+                    if nm:
+                        cand_items.append(nm)
+                if getattr(m_entry, "default_item", None):
+                    cand_items.append(str(m_entry.default_item))
+            cand_items.extend(fallback_items)
+
+            chosen_item: Optional[str] = None
+            for raw_it in cand_items:
+                it_nk = _norm_id(raw_it)
+                if it_nk not in legal_item_by_norm:
+                    continue
+                canon_it = legal_item_by_norm[it_nk]
+                if it_nk in used_items_norm:
+                    continue
+                is_mega_stone = it_nk in mega_stone_norms
+                if is_mega_stone:
+                    # Only assign a Mega Stone to its rightful holder and at most 1 Mega per team
+                    if team_has_mega or canon_it not in _stones_for_species(sp):
+                        continue
+                if canon_it == "Assault Vest" and cl["used_status_move"]:
+                    continue
+                if canon_it in choice_items and (cl["used_protect_move"] or cl["multi_move_without_switch"]):
+                    continue
+                chosen_item = canon_it
+                break
+
+            assigned_item[nk] = chosen_item
+            if chosen_item:
+                used_items_norm.add(_norm_id(chosen_item))
+                if _norm_id(chosen_item) in mega_stone_norms:
+                    team_has_mega = True
+
+        # 4. Assemble Ability, Nature (with speed-bound +Spe upgrade), and 4 legal Moves per mon
+        synthesized_sets: Dict[str, ParsedPokemon] = {}
+        revealed_clues_out: Dict[str, Dict[str, Any]] = {}
+        neutral_natures = {"Hardy", "Docile", "Serious", "Bashful", "Quirky"}
+        vgc_utility_moves = {
+            "Protect": 130.0,
+            "Detect": 125.0,
+            "Fake Out": 122.0,
+            "Tailwind": 118.0,
+            "Trick Room": 118.0,
+            "Follow Me": 118.0,
+            "Rage Powder": 118.0,
+            "Parting Shot": 115.0,
+            "Helping Hand": 112.0,
+            "Icy Wind": 110.0,
+            "Taunt": 108.0,
+            "Spore": 120.0,
+            "Will-O-Wisp": 106.0,
+            "Wide Guard": 108.0,
+            "U-turn": 104.0,
+            "Volt Switch": 104.0,
+            "Swords Dance": 102.0,
+            "Nasty Plot": 102.0,
+            "Calm Mind": 100.0,
+            "Dragon Dance": 104.0,
+            "Recover": 98.0,
+            "Roost": 98.0,
+        }
+
+        for sp in ordered_species:
+            nk = _norm_id(sp)
+            cl = clues_by_norm[nk]
+            item = assigned_item.get(nk)
+            m_entry = _meta_entry_for(sp)
+
+            # Legal base abilities from Pokédex
+            p_entry = repo.get_pokedex_entry(sp)
+            ab_dict = p_entry.get("abilities") or {}
+            legal_abs: List[str] = [str(v).strip() for v in ab_dict.values() if v]
+            legal_ab_by_norm: Dict[str, str] = {_norm_id(a): a for a in legal_abs}
+
+            # Choose legal base ability (revealed first if legal for base form)
+            chosen_ab: Optional[str] = None
+            ab_was_revealed = False
+            if cl["ability"] and _norm_id(cl["ability"]) in legal_ab_by_norm:
+                chosen_ab = legal_ab_by_norm[_norm_id(cl["ability"])]
+                ab_was_revealed = True
+            else:
+                for cand_ab in db_ability_priors.get(nk, []):
+                    if _norm_id(cand_ab) in legal_ab_by_norm:
+                        chosen_ab = legal_ab_by_norm[_norm_id(cand_ab)]
+                        break
+                if not chosen_ab and m_entry is not None and getattr(m_entry, "top_ability", None):
+                    if _norm_id(m_entry.top_ability) in legal_ab_by_norm:
+                        chosen_ab = legal_ab_by_norm[_norm_id(m_entry.top_ability)]
+                if not chosen_ab and legal_abs:
+                    chosen_ab = legal_abs[0]
+            if not chosen_ab:
+                chosen_ab = "Pressure"
+
+            # Determine active form stats (base or Mega if holding its stone) for offense/speed role
+            eff_sp = repo.resolve_species_name(sp, item=item, is_mega=bool(item and _norm_id(item) in mega_stone_norms))
+            eff_entry = repo.get_pokedex_entry(eff_sp)
+            bstats = eff_entry.get("baseStats") or p_entry.get("baseStats") or {
+                "hp": 80, "atk": 80, "def": 80, "spa": 80, "spd": 80, "spe": 80
+            }
+            eff_types = set(eff_entry.get("types") or p_entry.get("types") or [])
+            is_physical = int(bstats.get("atk", 80)) > int(bstats.get("spa", 80))
+
+            # Choose nature from revealed/partial -> DuckDB -> MetaSnapshot -> base-stat role
+            chosen_nature = cl["nature"] or ""
+            if not chosen_nature:
+                for cand_nat in db_nature_priors.get(nk, []):
+                    if cand_nat in NATURE_MODS and cand_nat not in neutral_natures:
+                        chosen_nature = cand_nat
+                        break
+            if not chosen_nature and m_entry is not None:
+                for nrec in getattr(m_entry, "top_natures", ()) or ():
+                    nm = str(nrec.get("name") or "").strip() if isinstance(nrec, dict) else ""
+                    if nm in NATURE_MODS and nm not in neutral_natures:
+                        chosen_nature = nm
+                        break
+            if not chosen_nature:
+                base_spe = int(bstats.get("spe", 80))
+                if base_spe >= 90:
+                    chosen_nature = "Jolly" if is_physical else "Timid"
+                else:
+                    chosen_nature = "Adamant" if is_physical else "Modest"
+
+            # Speed-constraint nature upgrade: if trainer_2 outsped trainer_1 past neutral 32-SP max,
+            # upgrade to +Spe (Jolly / Timid) so Stage 1 doesn't suffer an unfeasible neutral cap.
+            if (
+                trainer_1_sets
+                and get_nature_multiplier(chosen_nature, "spe") <= 1.0
+            ):
+                for obs in all_speed_obs:
+                    if obs.faster_trainer != "trainer_2" or obs.slower_trainer != "trainer_1":
+                        continue
+                    if obs.trick_room_active or obs.tailwind_active_faster or obs.faster_unburden:
+                        continue
+                    if obs.faster_spe_stage != 0 or obs.slower_spe_stage != 0:
+                        continue
+                    if _norm_id(obs.faster_mon.split("-Mega")[0]) != nk:
+                        continue
+                    if item == "Choice Scarf":
+                        continue
+                    t1_m = self._resolve_species_in_dict(trainer_1_sets, obs.slower_mon)
+                    if t1_m is None:
+                        continue
+                    t1_bs = self._get_base_stats(obs.slower_mon)
+                    t1_spe_sp = int(t1_m.spread.spe)
+                    t1_nat_mult = get_nature_multiplier(t1_m.nature, "spe")
+                    t1_l50_spe = int((t1_bs["spe"] + t1_spe_sp + 20) * t1_nat_mult)
+                    t2_obs_bs = self._get_base_stats(obs.faster_mon)
+                    t2_max_neutral_spe = int(t2_obs_bs["spe"] + MAX_SINGLE_STAT_SP + 20)
+                    if t1_l50_spe > t2_max_neutral_spe:
+                        chosen_nature = "Jolly" if is_physical else "Timid"
+                        break
+
+            # Build 4 strictly legal moves (revealed moves locked first!)
+            forbid_status = item in choice_items or item == "Assault Vest"
+            legal_learnset: Set[str] = set(repo.learnsets.get(nk, set()) or set())
+            final_moves: List[str] = []
+            for mv in cl["moves"]:
+                if mv and mv not in final_moves and len(final_moves) < 4:
+                    final_moves.append(mv)
+
+            def _is_legal_filler(mv_name: str) -> bool:
+                if not mv_name or mv_name in final_moves:
+                    return False
+                if mv_name not in repo.moves:
+                    return False
+                if legal_learnset and mv_name not in legal_learnset:
+                    return False
+                mv_meta = repo.moves[mv_name]
+                if forbid_status and str(mv_meta.get("category") or "") == "Status":
+                    return False
+                return True
+
+            # 4a. Fill from DuckDB tournament_team_slots weighted move priors
+            for cand_mv in db_move_priors.get(nk, []):
+                if len(final_moves) >= 4:
+                    break
+                if _is_legal_filler(cand_mv):
+                    final_moves.append(cand_mv)
+
+            # 4b. Fill remaining slots deterministically from legal DuckDB learnset (Reg M-D / niche fallback)
+            if len(final_moves) < 4:
+                scored_cands: List[Tuple[float, str]] = []
+                candidate_pool = legal_learnset if legal_learnset else {"Protect", "Tackle", "Hyper Beam", "Giga Impact"}
+                for mv_name in sorted(candidate_pool):
+                    if not _is_legal_filler(mv_name):
+                        continue
+                    mv_meta = repo.moves[mv_name]
+                    cat = str(mv_meta.get("category") or "Status")
+                    bp = float(mv_meta.get("basePower") or 0)
+                    acc_raw = mv_meta.get("accuracy", 100)
+                    acc = 100.0 if acc_raw is True else float(acc_raw or 100)
+                    mtype = str(mv_meta.get("type") or "Normal")
+                    if mv_name in vgc_utility_moves:
+                        score = vgc_utility_moves[mv_name]
+                    elif cat == "Status":
+                        score = 15.0
+                    else:
+                        if bp <= 0:
+                            score = 5.0
+                        else:
+                            stab = 1.35 if mtype in eff_types else 1.0
+                            cat_fit = (
+                                1.25
+                                if ((cat == "Physical" and is_physical) or (cat == "Special" and not is_physical))
+                                else 0.7
+                            )
+                            score = bp * stab * cat_fit * (acc / 100.0)
+                    scored_cands.append((score, mv_name))
+                scored_cands.sort(key=lambda pair: (-pair[0], pair[1]))
+                for _, cand_mv in scored_cands:
+                    if len(final_moves) >= 4:
+                        break
+                    final_moves.append(cand_mv)
+
+            # Safety floor: ensure at least 1 move if learnset was unusually sparse
+            if not final_moves:
+                final_moves = ["Tackle"] if forbid_status else ["Protect"]
+
+            synthesized_sets[sp] = ParsedPokemon(
+                species=sp,
+                base_species=sp,
+                item=item,
+                initial_item=item,
+                ability=chosen_ab,
+                nature=chosen_nature,
+                moves=final_moves[:4],
+                spread=StatSpread(),
+            )
+            revealed_clues_out[nk] = {
+                "brought": bool(cl["brought"]),
+                "item_revealed": bool(cl["item"] or cl["mega_observed"]),
+                "ability_revealed": bool(ab_was_revealed),
+                "revealed_moves": list(cl["moves"]),
+                "closed_sheet": True,
+            }
+
+        return synthesized_sets, revealed_clues_out
+
     def infer_series(
         self,
         trainer_1_sets: Dict[str, ParsedPokemon],
@@ -403,27 +989,34 @@ class OpponentSetInferencer:
         replays: Sequence[Any],
         trainer_1_name: str = "trainer_1",
         trainer_2_name: str = "trainer_2",
+        allow_closed_sheet: bool = False,
     ) -> SeriesSPInferenceReport:
         """Solve exact 66-SP clamped bounds and deterministic defaults across 1..N games.
 
         Args:
             trainer_1_sets: Full 66-SP sets for `trainer_1` (POV user).
             trainer_2_ots_sets: Open Team Sheet sets for `trainer_2` (EVs optional/ignored;
-                Species, Item, Ability, Nature, and Moves required).
+                Species, Item, Ability, Nature, and Moves required unless `allow_closed_sheet=True`).
             replays: Sequence of 1 (Bo1) to 3 (Bo3) `ParsedReplay` or `ParsedBattle` objects
                 providing `speed_observations`, `damage_observations`, and `hp_tick_observations`.
             trainer_1_name: Display name of `trainer_1`.
             trainer_2_name: Display name of `trainer_2`.
+            allow_closed_sheet: When `True`, synthesizes legal closed-sheet opponent sets from
+                replay clues + active DuckDB meta priors whenever `trainer_2_ots_sets` is missing
+                or incomplete. Defaults to `False` (strict OTS enforcement).
 
         Raises:
-            MissingOTSError: If `trainer_2_ots_sets` is empty or any Pokémon lacks Nature/Moves/Ability.
+            MissingOTSError: If `allow_closed_sheet=False` and `trainer_2_ots_sets` is empty or
+                any Pokémon lacks Nature/Moves/Ability.
         """
         t_start = time.perf_counter()
+        closed_sheet_inferred = False
+        revealed_clues_by_norm: Dict[str, Dict[str, Any]] = {}
 
-        # Deduplicate & validate trainer_2 OTS sets strictly
+        # Deduplicate & validate trainer_2 OTS sets strictly (or synthesize when closed-sheet enabled)
         t2_ordered: List[Tuple[str, ParsedPokemon]] = []
         seen_norm: Set[str] = set()
-        for raw_mon in trainer_2_ots_sets.values():
+        for raw_mon in (trainer_2_ots_sets or {}).values():
             base_sp = raw_mon.base_species or raw_mon.species.split("-Mega")[0]
             nk = _norm_id(base_sp)
             if nk in seen_norm:
@@ -431,28 +1024,56 @@ class OpponentSetInferencer:
             seen_norm.add(nk)
             t2_ordered.append((base_sp, copy.deepcopy(raw_mon)))
 
-        if not t2_ordered:
-            raise MissingOTSError(
-                "Opponent Open Team Sheet (OTS) is required. Upload a Showdown replay containing "
-                "`|showteam|` or paste the opponent's EV-less OTS (Species, Item, Ability, Nature, Moves)."
-            )
+        needs_synthesis = not t2_ordered or any(
+            (not mon.nature or not mon.ability or not mon.moves) for _, mon in t2_ordered
+        )
 
-        missing_details: List[str] = []
-        for base_sp, mon in t2_ordered:
-            missing_f: List[str] = []
-            if not mon.nature:
-                missing_f.append("Nature")
-            if not mon.ability:
-                missing_f.append("Ability")
-            if not mon.moves:
-                missing_f.append("Moves")
-            if missing_f:
-                missing_details.append(f"{base_sp} (missing {', '.join(missing_f)})")
-        if missing_details:
-            raise MissingOTSError(
-                "Incomplete opponent OTS — Coach Porygon VGC requires full OTS metadata "
-                f"(Nature, Ability, Moves): {'; '.join(missing_details)}"
-            )
+        if needs_synthesis:
+            if allow_closed_sheet:
+                synthesized_sets, revealed_clues_by_norm = self.synthesize_closed_sheet_ots(
+                    replays=replays,
+                    trainer_1_sets=trainer_1_sets,
+                    partial_ots_sets=trainer_2_ots_sets if t2_ordered else None,
+                )
+                trainer_2_ots_sets = synthesized_sets
+                closed_sheet_inferred = True
+                t2_ordered = [(sp, copy.deepcopy(pm)) for sp, pm in synthesized_sets.items()]
+            elif not t2_ordered:
+                raise MissingOTSError(
+                    "Opponent Open Team Sheet (OTS) is required. Upload a Showdown replay containing "
+                    "`|showteam|` or paste the opponent's EV-less OTS (Species, Item, Ability, Nature, Moves)."
+                )
+            else:
+                missing_details: List[str] = []
+                for base_sp, mon in t2_ordered:
+                    missing_f: List[str] = []
+                    if not mon.nature:
+                        missing_f.append("Nature")
+                    if not mon.ability:
+                        missing_f.append("Ability")
+                    if not mon.moves:
+                        missing_f.append("Moves")
+                    if missing_f:
+                        missing_details.append(f"{base_sp} (missing {', '.join(missing_f)})")
+                raise MissingOTSError(
+                    "Incomplete opponent OTS — Coach Porygon VGC requires full OTS metadata "
+                    f"(Nature, Ability, Moves): {'; '.join(missing_details)}"
+                )
+        else:
+            # Even in full OTS mode, record battle-brought / revealed status for UI provenance
+            brought_norms_ots: Set[str] = set()
+            for rep in replays or []:
+                for sp in getattr(rep, "trainer_2_brought", []) or []:
+                    brought_norms_ots.add(_norm_id(str(sp).split("-Mega")[0]))
+            for base_sp, mon in t2_ordered:
+                nk = _norm_id(base_sp)
+                revealed_clues_by_norm[nk] = {
+                    "brought": nk in brought_norms_ots,
+                    "item_revealed": True,
+                    "ability_revealed": True,
+                    "revealed_moves": list(mon.moves or []),
+                    "closed_sheet": False,
+                }
 
         # Pool all empirical observations across Games 1..N
         all_speed_obs: List[SpeedObservation] = []
@@ -785,6 +1406,7 @@ class OpponentSetInferencer:
                 hp_ticks=per_mon_ticks[base_sp],
                 team_has_trick_room=t2_has_trick_room,
             )
+            inf.revealed_clues = dict(revealed_clues_by_norm.get(_norm_id(base_sp), {}))
             pokemon_inferences[base_sp] = inf
             solved_mon = copy.deepcopy(mon)
             solved_mon.species = base_sp
@@ -802,6 +1424,7 @@ class OpponentSetInferencer:
             primary_sets=primary_sets,
             total_smogon_calcs=len(dmg_reqs) + len(speed_reqs),
             elapsed_ms=elapsed_ms,
+            closed_sheet_inferred=closed_sheet_inferred,
         )
 
     # ------------------------------------------------------------------
@@ -1178,8 +1801,8 @@ class OpponentSetInferencer:
         is_tr_nature = nature in ("Brave", "Quiet", "Relaxed", "Sassy")
         is_fast_nature = nature in ("Jolly", "Timid", "Hasty", "Naive")
         is_bulk_nature = nature in ("Bold", "Impish", "Calm", "Careful")
-        is_glass_item = item in ("Focus Sash", "Choice Scarf")
-        is_bulk_item = item in ("Leftovers", "Sitrus Berry", "Rocky Helmet", "Light Clay")
+        is_glass_item = item in ("Focus Sash", "Choice Scarf", "Choice Specs", "Choice Band")
+        is_bulk_item = item in ("Leftovers", "Sitrus Berry", "Rocky Helmet", "Light Clay", "Assault Vest")
         is_tr_slow = is_tr_nature or (team_has_trick_room and base_stats["spe"] <= 60 and not is_fast_nature)
 
         # Target archetype centers (soft Gaussian prior weight so real observations always dominate!)
@@ -1206,7 +1829,7 @@ class OpponentSetInferencer:
             # Support / bulky pivot: optimize HP + balanced Def/SpD
             def_pref = 20.0 if nature in ("Bold", "Impish") else 14.0
             spd_pref = 20.0 if nature in ("Calm", "Careful") else 14.0
-            off_pref = 4.0 if is_bulk_nature else 16.0
+            off_pref = 4.0 if is_bulk_nature else (24.0 if item == "Assault Vest" else 16.0)
             targets = {
                 "hp": (32.0, 0.14),
                 off_key: (off_pref, 0.06),

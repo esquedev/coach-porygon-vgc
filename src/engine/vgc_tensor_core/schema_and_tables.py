@@ -206,6 +206,14 @@ class ItemID(IntEnum):
     SHELL_BELL = 51
     BRIGHT_POWDER = 52
     QUICK_CLAW = 53
+    CHOICE_BAND = 54
+    CHOICE_SPECS = 55
+    ASSAULT_VEST = 56
+    WEAKNESS_POLICY = 57
+    FLAME_ORB = 58
+    TOXIC_ORB = 59
+    ADRENALINE_ORB = 60
+    MIRROR_HERB = 61
 
 
 # Mapping from ItemID type-resist berries to their resisted type index in CANONICAL_TYPES
@@ -391,6 +399,23 @@ class AbilityID(IntEnum):
     UNAWARE = 117
     DISGUISE = 118
     WATER_BUBBLE = 119
+    COMMANDER = 120
+    WATER_COMPACTION = 121
+    SPECIAL_ORDER = 122
+    COSTAR = 123
+    TRANSISTOR = 124
+    DRAGONS_MAW = 125
+    STORM_DRAIN = 126
+    DOWNLOAD = 127
+    TOXIC_BOOST = 128
+    WATER_VEIL = 129
+    SLOW_START = 130
+    SUPREME_OVERLORD = 131
+    WEAK_ARMOR = 132
+    HEATPROOF = 133
+    RECKLESS = 134
+    MAGIC_GUARD = 135
+    CUD_CHEW = 136
 
 
 class TargetType(IntEnum):
@@ -451,6 +476,8 @@ class FieldOpID(IntEnum):
     FEINT = 42
     BREAK_SCREENS = 43
     BREAK_SCREENS_BITE = 44
+    ORDER_UP = 45
+    HP_SCALED_POWER = 46
     # Flag-carrier codes (zero conflict with active FieldOpID moves in DuckDB `moves`)
     FLAG_PULSE = 100
     FLAG_BITE = 101
@@ -529,12 +556,12 @@ class FieldIdx:
     TRAINER_2_TOXIC_SPIKES: int = 25
 
 
-# --- B. 8-Slot Unified Roster Tensor P: shape [..., 8, 96] ---
-MON_DIM: int = 96
+# --- B. 8-Slot Unified Roster Tensor P: shape [..., 8, 98] ---
+MON_DIM: int = 98
 
 
 class MonIdx:
-    """Exact indices for the 96-Float Per-Pokémon Feature Vector `[..., 8, 96]`."""
+    """Exact indices for the 98-Float Per-Pokémon Feature Vector `[..., 8, 98]`."""
 
     # 0..2 (3 floats): HP Channels
     HP_CUR: int = 0
@@ -625,6 +652,8 @@ class MonIdx:
     YAWN_ACTIVE: int = 93         # 0.0 none, 1.0 drowsy inflicted this turn, 2.0 falls asleep at End of Turn
     GLAIVE_RUSH_VULN: int = 94    # 1.0 after using Glaive Rush until next move (incoming hits 2.0x & bypass accuracy)
     CHARGE_ACTIVE: int = 95       # 1.0 after using Charge (2.0x BP on next Electric move)
+    COMMANDING_FLAG: int = 96     # 1.0 while Tatsugiri is inside Dondozo via Commander
+    COMMANDED_FORM: int = 97      # -1.0 uncommanded Dondozo host; 1.0 Curly (Atk), 2.0 Droopy (Def), 3.0 Stretchy (Spe)
 
 
 # --- C. 8-Slot Programmatic Move Tensor M_moves: shape [..., 8, 4, 60] ---
@@ -791,13 +820,15 @@ def build_bilinear_lookup_tables(device: Optional[Any] = None) -> BilinearLookup
     switch_persist_np[MonIdx.UNBURDEN_ACTIVE] = 0.0
     switch_persist_np[MonIdx.MUST_RECHARGE] = 0.0
     # MonIdx.DISGUISE_INTACT (88) intentionally stays 1.0 so busted/intact Disguise persists across switches.
-    # All 2-turn volatile states (89..95) reset cleanly to 0.0 on switch-out.
-    switch_persist_np[MonIdx.LAST_MOVE_FAILED:MON_DIM] = 0.0
+    # All 2-turn volatile states (89..96) reset cleanly to 0.0 on switch-out.
+    # MonIdx.COMMANDED_FORM (97) persists (-1.0 for Dondozo host, 1.0/2.0/3.0 for Tatsugiri form).
+    switch_persist_np[MonIdx.LAST_MOVE_FAILED:MonIdx.COMMANDED_FORM] = 0.0
+    switch_persist_np[MonIdx.COMMANDED_FORM] = 1.0
 
-    # Branchless lookup table from ItemID (0..63) -> resisted type index (0..17) or -1
-    resist_berry_lut_np = np.full((64,), -1, dtype=np.int64)
+    # Branchless lookup table from ItemID (0..127) -> resisted type index (0..17) or -1
+    resist_berry_lut_np = np.full((128,), -1, dtype=np.int64)
     for b_item_id, b_type_idx in RESIST_BERRY_TO_TYPE_IDX.items():
-        if 0 <= int(b_item_id) < 64:
+        if 0 <= int(b_item_id) < 128:
             resist_berry_lut_np[int(b_item_id)] = int(b_type_idx)
 
     if HAS_TORCH and torch is not None:

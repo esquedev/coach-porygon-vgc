@@ -150,7 +150,7 @@ def test_studio_pipeline_logs_sprites_inline_ots_and_telemetry_export(tmp_path: 
         pov_trainer="treces_gc",
     )
     assert prev["trainer_1_name"] == "treces_gc"
-    assert prev["trainer_2_name"] == "Showdown Opponent (Elo 1229)"
+    assert prev["trainer_2_name"] == "MatchaGotMe"
     assert prev["num_turns"] == 10
     assert prev["trainer_1_preview"][0]["sprite_url"] is not None
 
@@ -373,7 +373,7 @@ def test_two_ply_lookahead_auto_infer_and_session_analytics(tmp_path: Path, monk
     assert summary["total_turns"] == len(st.replay.turns)
     assert len(summary["matches"]) == 1
     assert summary["matches"][0]["trainer_1"] == "treces_gc"
-    assert summary["matches"][0]["trainer_2"] == "Showdown Opponent (Elo 1229)"
+    assert summary["matches"][0]["trainer_2"] == "MatchaGotMe"
     assert summary["avg_accuracy_pct"] is not None
     assert "lead" in summary["mistakes_by_phase"]
     assert "midgame" in summary["mistakes_by_phase"]
@@ -492,6 +492,109 @@ def test_coach_bo3_cli_headless_and_flags(tmp_path: Path, capsys) -> None:
     assert "| Pokémon | Nature & Item |" in captured
     assert out_paste.exists()
     assert "Incineroar @ White Herb" in out_paste.read_text(encoding="utf-8")
+
+
+def test_closed_sheet_bo1_server_strict_t1_and_telemetry_sync(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Verify closed-sheet Bo1 flow across server endpoints, strict trainer_1 gate, CSV provenance, and CLI."""
+    import pytest
+    import scripts.coach_bo3 as cli_mod
+    import apps.replay_coach.server as srv_mod
+    from apps.replay_coach.server import MissingTrainer1TeamError
+
+    monkeypatch.setattr(srv_mod, "TELEMETRY_ROOT", tmp_path / "telemetry")
+
+    raw_html = SAMPLE_REPLAY.read_text(encoding="utf-8")
+    # Strip |showteam| and rename players so no built-in roster or fallback auto-matches
+    cs_lines = [
+        ln for ln in raw_html.splitlines() if not ln.lstrip().startswith("|showteam|")
+    ]
+    cs_html = (
+        "\n".join(cs_lines)
+        .replace("treces_gc", "ladder_pov_tester")
+        .replace("MatchaGotMe", "ladder_rival_xyz")
+    )
+
+    st = ReplayCoachAppState(preload_sample=False, db_path=tmp_path / "cs_studio.duckdb", device="cpu")
+    st.active_regulation = "reg_mc"
+    try:
+        # 0. Verify auto-match finds seeded Team DB roster by 6-mon species overlap first
+        inf_auto = st.infer_bo3_opponent_sp(
+            replays=[{"filename": "bo1_closed.html", "raw_input": cs_html}],
+            pov_trainer="ladder_pov_tester",
+        )
+        assert inf_auto["ok"] is True
+        assert inf_auto["closed_sheet_inferred"] is True
+        assert inf_auto["t1_missing"] is False
+
+        # Clear temporary DB rosters to simulate a brand-new ladder team with zero Team DB match
+        for r in list(st.ots_db.list_rosters()):
+            st.ots_db.delete_roster(r["roster_id"])
+
+        # 1. Closed-sheet opponent preview inference succeeds even before trainer_1 is picked
+        inf = st.infer_bo3_opponent_sp(
+            replays=[{"filename": "bo1_closed.html", "raw_input": cs_html}],
+            pov_trainer="ladder_pov_tester",
+        )
+        assert inf["ok"] is True
+        assert inf["closed_sheet_inferred"] is True
+        assert inf["t1_missing"] is True
+        assert len(inf["pokemon"]) == 6
+        for mon in inf["pokemon"]:
+            assert mon["sprite_url"]
+            assert len(mon["move_details"]) == 4
+            assert all("type" in md and "revealed" in md for md in mon["move_details"])
+
+        # 2. Launching full analysis without trainer_1 paste/roster raises MissingTrainer1TeamError
+        with pytest.raises(MissingTrainer1TeamError):
+            st.load_bo3_bundle(
+                replays=[{"filename": "bo1_closed.html", "raw_input": cs_html}],
+                pov_trainer="ladder_pov_tester",
+            )
+
+        # 3. Supplying trainer_1 66-SP paste (with ZERO trainer_2 OTS) loads, analyzes, and syncs CSV
+        t1_paste = SAMPLE_T1_PASTE.read_text(encoding="utf-8")
+        summary = st.load_bo3_bundle(
+            replays=[{"filename": "bo1_closed.html", "raw_input": cs_html}],
+            pov_trainer="ladder_pov_tester",
+            t1_paste_text=t1_paste,
+        )
+        assert summary["closed_sheet_inferred"] is True
+        assert st.replay is not None
+
+        t1_res = st.gpu_engine.analyze_turn(st.replay, turn_number=1, num_mc=16)
+        written = st.persist_analyzed_turns_to_duckdb(
+            st.replay,
+            {1: t1_res},
+            team_folder="ladder_char_y",
+            sync_csv=True,
+        )
+        assert written == 1
+        csv_path = tmp_path / "telemetry" / "ladder_char_y" / "battles_telemetry.csv"
+        assert csv_path.exists()
+        assert "[CLOSED_SHEET_BO1]" in csv_path.read_text(encoding="utf-8")
+
+        # 4. CLI coach_bo3.py ingests closed-sheet Bo1 cleanly with --team + --no-sim
+        cs_file = tmp_path / "bo1_closed.html"
+        cs_file.write_text(cs_html, encoding="utf-8")
+        rc = cli_mod.main(
+            [
+                "--team",
+                str(SAMPLE_T1_PASTE),
+                "--replays",
+                str(cs_file),
+                "--pov",
+                "ladder_pov_tester",
+                "--regulation",
+                "reg_mc",
+                "--no-sim",
+            ]
+        )
+        assert rc == 0
+        out_txt = capsys.readouterr().out
+        assert "Closed-Sheet (Replay Clues + DuckDB Meta Priors)" in out_txt
+    finally:
+        st.close()
+
 
 
 

@@ -6,8 +6,50 @@ from __future__ import annotations
 from typing import Dict, Mapping
 
 # ==============================================================================
-# REGULATION M-C FORMAT INVARIANTS
+# REGULATION M-C / M-D FORMAT PROFILES & INVARIANTS
 # ==============================================================================
+
+SUPPORTED_REGULATIONS: tuple[str, ...] = ("reg_mc", "reg_md")
+DEFAULT_REGULATION: str = "reg_mc"
+STUDIO_DEFAULT_REGULATION: str = "reg_md"
+
+REGULATION_PROFILES: Dict[str, Dict[str, object]] = {
+    "reg_mc": {
+        "id": "reg_mc",
+        "label": "Regulation M-C",
+        "short_label": "Reg M-C",
+        "max_total_sp": 66,
+        "max_single_stat_sp": 32,
+        "standard_iv": 31,
+        "mega_priority": 5.5,
+        "tera_allowed": False,
+        "commander_enabled": False,
+    },
+    "reg_md": {
+        "id": "reg_md",
+        "label": "Regulation M-D",
+        "short_label": "Reg M-D",
+        "max_total_sp": 66,
+        "max_single_stat_sp": 32,
+        "standard_iv": 31,
+        "mega_priority": 5.5,
+        "tera_allowed": False,
+        "commander_enabled": True,
+    },
+}
+
+
+def normalize_regulation_id(raw: str | None, default: str = DEFAULT_REGULATION) -> str:
+    """Normalize arbitrary format or tier strings to a canonical regulation ID (`'reg_mc'` | `'reg_md'`)."""
+    if not raw:
+        return default if default in SUPPORTED_REGULATIONS else DEFAULT_REGULATION
+    tok = "".join(ch for ch in str(raw).lower() if ch.isalnum())
+    if tok in ("regmd", "md", "regulationmd") or "regmd" in tok or "regulationmd" in tok:
+        return "reg_md"
+    if tok in ("regmc", "mc", "regulationmc") or "regmc" in tok or "regulationmc" in tok:
+        return "reg_mc"
+    return default if default in SUPPORTED_REGULATIONS else DEFAULT_REGULATION
+
 
 STANDARD_IV: int = 31
 MAX_TOTAL_SP: int = 66

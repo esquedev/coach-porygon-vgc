@@ -646,8 +646,10 @@ def summarize_telemetry_csv_corpus(
                     if var_ev and var_ev.lower() != "none":
                         variance_turns += 1
                     comment = str(row.get("comment") or "")
+                    row_tags = str(row.get("telemetry_tags") or "")
+                    combined_tags_text = f"{row_tags} {comment}"
                     for tg in CANONICAL_TELEMETRY_TAGS:
-                        if tg in comment:
+                        if tg in combined_tags_text:
                             tag_counts[tg] = tag_counts.get(tg, 0) + 1
         except Exception:
             continue

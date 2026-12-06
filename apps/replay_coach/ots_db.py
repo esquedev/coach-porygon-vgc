@@ -11,15 +11,17 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-import threading
+import re
 from typing import Any, Dict, List, Optional, Sequence
 
-import duckdb
-
+from engine.game_rules import STUDIO_DEFAULT_REGULATION, normalize_regulation_id
 from engine.parser.models import ParsedPokemon
 from engine.parser.showdown_parser import parse_showdown_paste
 from engine.sp_validator import validate_and_calculate_sp
 from engine.vgc_tensor_core.victory_equity import EQUITY_ENGINE_VERSION
+
+from .migrations import run_migrations
+from .storage import ReplayCoachStorage
 
 DEFAULT_DB_PATH = Path("data/replay_coach_ots.duckdb")
 DEFAULT_TRAINER_1_PASTE = Path("data/teams/char_y_v4.txt")
@@ -178,6 +180,87 @@ def resolve_sprite_urls(species: Optional[str], item: Optional[str] = None) -> D
     return {"sprite_url": sp_url, "item_sprite_url": it_url}
 
 
+_MOVE_TYPE_CACHE: Dict[str, str] = {}
+
+
+def _get_move_type_map() -> Dict[str, str]:
+    """Return cached lowercase move-name -> canonical Type mapping from in-memory DuckDB."""
+    if _MOVE_TYPE_CACHE:
+        return _MOVE_TYPE_CACHE
+    try:
+        from engine.db_registry import get_registry
+
+        for reg_name in ("reg_md", "reg_mc"):
+            try:
+                rows = get_registry(reg_name).query("SELECT name, type FROM moves;")
+                for r in rows:
+                    nm = str(r.get("name") or "").strip().lower()
+                    tp = str(r.get("type") or "Normal").strip()
+                    if nm and nm not in _MOVE_TYPE_CACHE:
+                        _MOVE_TYPE_CACHE[nm] = tp
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return _MOVE_TYPE_CACHE
+
+
+def _build_roster_pokemon_details(
+    paste_text: str,
+    species_fallback: Sequence[str],
+) -> List[Dict[str, Any]]:
+    """Parse stored paste into compact graphical OTS entries (sprite, item icon, ability, nature, typed moves, SP)."""
+    mv_types = _get_move_type_map()
+    stat_labels = (("hp", "HP"), ("atk", "Atk"), ("def", "Def"), ("spa", "SpA"), ("spd", "SpD"), ("spe", "Spe"))
+    details: List[Dict[str, Any]] = []
+    try:
+        parsed = parse_showdown_paste(paste_text or "")
+        seen_ids = set()
+        for mon in parsed.values():
+            if id(mon) in seen_ids:
+                continue
+            seen_ids.add(id(mon))
+            urls = resolve_sprite_urls(mon.species, mon.item)
+            sp_d = mon.spread.to_dict()
+            sp_parts = [f"{int(sp_d.get(k, 0))} {lbl}" for k, lbl in stat_labels if int(sp_d.get(k, 0)) > 0]
+            moves_out = [
+                {"name": mv, "type": mv_types.get(str(mv).strip().lower(), "Normal")}
+                for mv in (mon.moves or [])[:4]
+            ]
+            details.append(
+                {
+                    "species": mon.species,
+                    "sprite_url": urls["sprite_url"],
+                    "item": mon.item or "",
+                    "item_sprite_url": urls["item_sprite_url"],
+                    "ability": mon.ability or "",
+                    "nature": mon.nature or "",
+                    "moves": moves_out,
+                    "sp_summary": " · ".join(sp_parts),
+                    "sp_total": sum(int(sp_d.get(k, 0)) for k, _ in stat_labels),
+                }
+            )
+    except Exception:
+        details = []
+    if not details:
+        for sp in species_fallback:
+            urls = resolve_sprite_urls(sp)
+            details.append(
+                {
+                    "species": sp,
+                    "sprite_url": urls["sprite_url"],
+                    "item": "",
+                    "item_sprite_url": None,
+                    "ability": "",
+                    "nature": "",
+                    "moves": [],
+                    "sp_summary": "",
+                    "sp_total": 0,
+                }
+            )
+    return details
+
+
 def _canon_species(name: str) -> str:
     """Normalize species name to lowercase alphanumeric root for robust roster matching."""
     base = (name or "").split(",")[0].strip().lower()
@@ -247,13 +330,29 @@ def _compute_paste_pair_key(t1_paste: str, t2_paste: str, preset: str) -> str:
 class OTSRosterDatabase:
     """DuckDB-backed persistent store for exact OTS + 66-SP team sheets and Lead Lab Matchup Vault."""
 
-    def __init__(self, db_path: Path = DEFAULT_DB_PATH) -> None:
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._db_lock = threading.RLock()
-        self.conn = duckdb.connect(str(self.db_path))
+    def __init__(
+        self,
+        db_path: Optional[Path | str] = DEFAULT_DB_PATH,
+        storage: Optional[ReplayCoachStorage] = None,
+    ) -> None:
+        if storage is not None:
+            self.storage = storage
+            self._owns_storage = False
+        else:
+            self.storage = ReplayCoachStorage(db_path=db_path)
+            self._owns_storage = True
+        self.db_path = self.storage.db_path
+        self._db_lock = self.storage._lock
+        self.conn = self.storage.connection
         self._init_schema()
+        with self._db_lock:
+            run_migrations(self.conn, db_path=self.db_path)
         self._seed_defaults()
+
+    def close(self) -> None:
+        """Close the backing persistent DuckDB connection cleanly and idempotently."""
+        with self._db_lock:
+            self.storage.close()
 
     def _init_schema(self) -> None:
         """Create persistent DuckDB tables for OTS rosters and Lead Lab Matchup Vault."""
@@ -300,12 +399,14 @@ class OTSRosterDatabase:
                 updates: Dict[str, Any] = {}
                 if not str(arch or "").strip():
                     updates["archetype"] = classify_team_archetype(str(p_txt or ""))
-                if str(r_id) == "matchagotme_camerupt_tr" and str(sc or "") == "own":
+                if str(r_id) == "matchagotme_camerupt_tr" and (
+                    str(sc or "") == "own" or str(t_hint or "").startswith("Showdown Opponent")
+                ):
                     updates["team_scope"] = "rival"
                     updates["source_type"] = "showdown_ladder"
                     updates["opponent_elo"] = 1229
-                    updates["display_name"] = "Showdown Opponent (Elo 1229) — Trick Room"
-                    updates["trainer_hint"] = "Showdown Opponent (Elo 1229)"
+                    updates["display_name"] = "MatchaGotMe — Camerupt Trick Room"
+                    updates["trainer_hint"] = "MatchaGotMe"
                 if updates:
                     sets_sql = ", ".join(f"{k} = ?" for k in updates.keys())
                     self.conn.execute(
@@ -385,8 +486,8 @@ class OTSRosterDatabase:
         ):
             self.save_roster(
                 roster_id="matchagotme_camerupt_tr",
-                display_name="Showdown Opponent (Elo 1229) — Trick Room",
-                trainer_hint="Showdown Opponent (Elo 1229)",
+                display_name="MatchaGotMe — Camerupt Trick Room",
+                trainer_hint="MatchaGotMe",
                 paste_text=DEFAULT_OPPONENT_PASTE.read_text(encoding="utf-8"),
                 team_scope="rival",
                 archetype="Trick Room",
@@ -500,14 +601,9 @@ class OTSRosterDatabase:
                 pass
         notes_clean = str(notes or "").strip()[:300]
 
-        # Enforce Showdown Opponent privacy legend whenever saving a Showdown ladder rival team
-        hint_clean = trainer_hint.strip()
+        # Preserve exact player nicknames locally (zero anonymization)
+        hint_clean = trainer_hint.strip() or ("opponent" if scope_clean == "rival" else "trainer_1")
         disp_clean = display_name.strip() or clean_id
-        if src_clean == "showdown_ladder" and scope_clean == "rival":
-            anon_lbl = f"Showdown Opponent (Elo {elo_clean})" if elo_clean else "Showdown Opponent (Unrated)"
-            hint_clean = anon_lbl
-            if "showdown opponent" not in disp_clean.lower():
-                disp_clean = f"{anon_lbl} — {arch_clean}"
 
         with self._db_lock:
             self.conn.execute(
@@ -555,16 +651,13 @@ class OTSRosterDatabase:
             "opponent_elo": elo_val,
             "notes": str(r[11] or ""),
             "source_legend": (
-                (f"Showdown Opponent · Elo {elo_val}" if elo_val else "Showdown Opponent · Unrated")
+                (f"Showdown Ladder · Elo {elo_val}" if elo_val else "Showdown Ladder · Unrated")
                 if src_val == "showdown_ladder"
                 else ("Tournament Archive" if src_val == "tournament" else "Personal Roster")
             ),
         }
         if include_sprites:
-            out["species_sprites"] = [
-                {"species": sp, "sprite_url": resolve_sprite_urls(sp)["sprite_url"]}
-                for sp in sp_list
-            ]
+            out["species_sprites"] = _build_roster_pokemon_details(str(r[3]), sp_list)
         return out
 
     def get_roster(self, roster_id: str) -> Optional[Dict[str, Any]]:
@@ -1118,18 +1211,33 @@ class OTSRosterDatabase:
         expected_bench_1: Optional[Sequence[str]] = None,
         expected_lead_2: Optional[Sequence[str]] = None,
         expected_bench_2: Optional[Sequence[str]] = None,
+        num_mc: int = 128,
+        regulation: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Fetch a cached `K=128` deep Turn-1 audit validated against expected species identity."""
-        audit_key = f"{matchup_hash}:{t1_mode_key}:{t2_mode_key}"
+        """Fetch a cached `K`-aware deep Turn-1 audit validated against expected species identity."""
+        k_val = max(8, int(num_mc or 128))
+        k_audit_key = f"{matchup_hash}:{t1_mode_key}:{t2_mode_key}:K{k_val}"
+        legacy_key = f"{matchup_hash}:{t1_mode_key}:{t2_mode_key}"
+        eng_v = str(engine_version or EQUITY_ENGINE_VERSION).strip()
+        reg_filter = normalize_regulation_id(regulation) if regulation else None
         with self._db_lock:
             row = self.conn.execute(
                 """
                 SELECT payload_json, created_at
                 FROM lead_lab_deep_audits
-                WHERE audit_key = ? AND engine_version = ?;
+                WHERE audit_key = ? AND engine_version = ? AND (? IS NULL OR regulation = ?);
                 """,
-                [audit_key, str(engine_version or EQUITY_ENGINE_VERSION).strip()],
+                [k_audit_key, eng_v, reg_filter, reg_filter],
             ).fetchone()
+            if not row and k_val == 128:
+                row = self.conn.execute(
+                    """
+                    SELECT payload_json, created_at
+                    FROM lead_lab_deep_audits
+                    WHERE audit_key = ? AND engine_version = ?;
+                    """,
+                    [legacy_key, eng_v],
+                ).fetchone()
             if not row:
                 return None
             payload = json.loads(row[0])
@@ -1160,17 +1268,21 @@ class OTSRosterDatabase:
         t2_mode_key: str,
         payload: Dict[str, Any],
         engine_version: str = EQUITY_ENGINE_VERSION,
+        num_mc: int = 128,
+        regulation: str = "reg_mc",
     ) -> str:
-        """Cache a computed `K=128` deep Turn-1 audit in DuckDB `lead_lab_deep_audits`."""
-        audit_key = f"{matchup_hash}:{t1_mode_key}:{t2_mode_key}"
+        """Cache a computed `K`-aware deep Turn-1 audit in DuckDB `lead_lab_deep_audits`."""
+        k_val = max(8, int(num_mc or 128))
+        reg_id = normalize_regulation_id(regulation)
+        audit_key = f"{matchup_hash}:{t1_mode_key}:{t2_mode_key}:K{k_val}"
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._db_lock:
             self.conn.execute(
                 """
                 INSERT OR REPLACE INTO lead_lab_deep_audits (
                     audit_key, matchup_hash, t1_mode_key, t2_mode_key,
-                    engine_version, payload_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    engine_version, payload_json, created_at, regulation, num_mc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 [
                     audit_key,
@@ -1180,21 +1292,531 @@ class OTSRosterDatabase:
                     str(engine_version or EQUITY_ENGINE_VERSION).strip(),
                     json.dumps(payload, ensure_ascii=False),
                     now,
+                    reg_id,
+                    k_val,
                 ],
             )
         return f"{t1_mode_key}__{t2_mode_key}"
 
     def list_cached_deep_audit_keys(self, matchup_hash: str) -> List[str]:
-        """Return list of `'<t1_mode_key>__<t2_mode_key>'` keys cached for `matchup_hash`."""
+        """Return deduplicated `'<t1_mode_key>__<t2_mode_key>'` keys cached for `matchup_hash`."""
         if not matchup_hash:
             return []
         with self._db_lock:
             rows = self.conn.execute(
                 """
-                SELECT t1_mode_key, t2_mode_key
+                SELECT DISTINCT t1_mode_key, t2_mode_key
                 FROM lead_lab_deep_audits
                 WHERE matchup_hash = ?;
                 """,
                 [str(matchup_hash)],
             ).fetchall()
         return [f"{str(r[0])}__{str(r[1])}" for r in rows]
+
+    def get_user_profile(self, profile_key: str = "default") -> Dict[str, Any]:
+        """Return persisted local Studio user settings (nicknames, active regulation, Local LLM config)."""
+        with self._db_lock:
+            row = self.conn.execute(
+                """
+                SELECT showdown_nicknames, active_regulation, updated_at,
+                       llm_endpoint, llm_model, llm_auto_comment
+                FROM user_profile_settings
+                WHERE profile_key = ?;
+                """,
+                [str(profile_key or "default")],
+            ).fetchone()
+        if row is None:
+            return {
+                "profile_key": str(profile_key or "default"),
+                "showdown_nicknames": "",
+                "active_regulation": STUDIO_DEFAULT_REGULATION,
+                "llm_endpoint": "",
+                "llm_model": "",
+                "llm_auto_comment": True,
+                "updated_at": "",
+            }
+        return {
+            "profile_key": str(profile_key or "default"),
+            "showdown_nicknames": str(row[0] or ""),
+            "active_regulation": normalize_regulation_id(str(row[1] or STUDIO_DEFAULT_REGULATION)),
+            "llm_endpoint": str(row[3] or ""),
+            "llm_model": str(row[4] or ""),
+            "llm_auto_comment": True if row[5] is None else bool(row[5]),
+            "updated_at": str(row[2] or ""),
+        }
+
+    def save_user_profile(
+        self,
+        showdown_nicknames: Optional[str] = None,
+        active_regulation: Optional[str] = None,
+        llm_endpoint: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        llm_auto_comment: Optional[bool] = None,
+        profile_key: str = "default",
+    ) -> Dict[str, Any]:
+        """Persist local Studio user settings (nicknames, active regulation & Local LLM profile)."""
+        curr = self.get_user_profile(profile_key=profile_key)
+        nick_val = curr["showdown_nicknames"] if showdown_nicknames is None else str(showdown_nicknames).strip()
+        reg_val = normalize_regulation_id(
+            curr["active_regulation"] if active_regulation is None else active_regulation
+        )
+        ep_val = curr["llm_endpoint"] if llm_endpoint is None else str(llm_endpoint).strip()
+        mod_val = curr["llm_model"] if llm_model is None else str(llm_model).strip()
+        auto_val = curr["llm_auto_comment"] if llm_auto_comment is None else bool(llm_auto_comment)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._db_lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO user_profile_settings (
+                    profile_key, showdown_nicknames, active_regulation, updated_at,
+                    llm_endpoint, llm_model, llm_auto_comment
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                [str(profile_key or "default"), nick_val, reg_val, now, ep_val, mod_val, auto_val],
+            )
+        return {
+            "profile_key": str(profile_key or "default"),
+            "showdown_nicknames": nick_val,
+            "active_regulation": reg_val,
+            "llm_endpoint": ep_val,
+            "llm_model": mod_val,
+            "llm_auto_comment": auto_val,
+            "updated_at": now,
+        }
+
+    def save_bo3_session(
+        self,
+        session_id: str,
+        title: str = "",
+        regulation: str = STUDIO_DEFAULT_REGULATION,
+        my_nicknames: str = "",
+        t1_roster_id: Optional[str] = None,
+        t2_roster_id: Optional[str] = None,
+        t1_paste: str = "",
+        t2_paste: str = "",
+        active_game_index: int = 0,
+        summary: Optional[Dict[str, Any]] = None,
+        games: Optional[Sequence[Dict[str, Any]]] = None,
+    ) -> str:
+        """Persist a Bo1/Bo3 coaching session header and its individual games in DuckDB."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id must not be empty.")
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        reg_id = normalize_regulation_id(regulation)
+        with self._db_lock:
+            existing = self.conn.execute(
+                "SELECT created_at FROM bo3_sessions WHERE session_id = ?;",
+                [sid],
+            ).fetchone()
+            created_at = str(existing[0]) if existing else now
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO bo3_sessions (
+                    session_id, title, regulation, my_nicknames,
+                    t1_roster_id, t2_roster_id, t1_paste, t2_paste,
+                    active_game_index, summary_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                [
+                    sid,
+                    str(title or ""),
+                    reg_id,
+                    str(my_nicknames or ""),
+                    t1_roster_id,
+                    t2_roster_id,
+                    str(t1_paste or ""),
+                    str(t2_paste or ""),
+                    int(active_game_index or 0),
+                    json.dumps(summary or {}, ensure_ascii=False),
+                    created_at,
+                    now,
+                ],
+            )
+            if games is not None:
+                self.conn.execute("DELETE FROM bo3_session_games WHERE session_id = ?;", [sid])
+                for g in games:
+                    g_num = int(g.get("game_number") or 1)
+                    g_key = f"{sid}:G{g_num}"
+                    self.conn.execute(
+                        """
+                        INSERT OR REPLACE INTO bo3_session_games (
+                            game_key, session_id, game_number, pov_wire,
+                            my_player_name, opp_player_name, raw_input,
+                            parsed_json, telemetry_csv_path, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        [
+                            g_key,
+                            sid,
+                            g_num,
+                            str(g.get("pov_wire") or "trainer_1"),
+                            str(g.get("my_player_name") or ""),
+                            str(g.get("opp_player_name") or ""),
+                            str(g.get("raw_input") or ""),
+                            json.dumps(g.get("parsed_summary") or {}, ensure_ascii=False),
+                            str(g.get("telemetry_csv_path") or ""),
+                            now,
+                        ],
+                    )
+        return sid
+
+    def load_bo3_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Load a persisted Bo1/Bo3 coaching session with games and per-turn analyses."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            return None
+        with self._db_lock:
+            row = self.conn.execute(
+                """
+                SELECT session_id, title, regulation, my_nicknames,
+                       t1_roster_id, t2_roster_id, t1_paste, t2_paste,
+                       active_game_index, summary_json, created_at, updated_at
+                FROM bo3_sessions WHERE session_id = ?;
+                """,
+                [sid],
+            ).fetchone()
+            if not row:
+                return None
+            game_rows = self.conn.execute(
+                """
+                SELECT game_key, game_number, pov_wire, my_player_name, opp_player_name,
+                       raw_input, parsed_json, telemetry_csv_path, updated_at
+                FROM bo3_session_games
+                WHERE session_id = ?
+                ORDER BY game_number ASC;
+                """,
+                [sid],
+            ).fetchall()
+            turn_rows = self.conn.execute(
+                """
+                SELECT turn_key, game_number, turn_number, engine_version, rng_samples,
+                       analysis_json, llm_comment, llm_model, updated_at
+                FROM bo3_turn_analyses
+                WHERE session_id = ?
+                ORDER BY game_number ASC, turn_number ASC;
+                """,
+                [sid],
+            ).fetchall()
+        return {
+            "session_id": str(row[0]),
+            "title": str(row[1]),
+            "regulation": str(row[2]),
+            "my_nicknames": str(row[3]),
+            "t1_roster_id": row[4],
+            "t2_roster_id": row[5],
+            "t1_paste": str(row[6]),
+            "t2_paste": str(row[7]),
+            "active_game_index": int(row[8]),
+            "summary": json.loads(row[9] or "{}"),
+            "created_at": str(row[10]),
+            "updated_at": str(row[11]),
+            "games": [
+                {
+                    "game_key": str(g[0]),
+                    "game_number": int(g[1]),
+                    "pov_wire": str(g[2]),
+                    "my_player_name": str(g[3]),
+                    "opp_player_name": str(g[4]),
+                    "raw_input": str(g[5]),
+                    "parsed_summary": json.loads(g[6] or "{}"),
+                    "telemetry_csv_path": str(g[7]),
+                    "updated_at": str(g[8]),
+                }
+                for g in game_rows
+            ],
+            "turns": [
+                {
+                    "turn_key": str(t[0]),
+                    "game_number": int(t[1]),
+                    "turn_number": int(t[2]),
+                    "engine_version": str(t[3]),
+                    "rng_samples": int(t[4]),
+                    "analysis": json.loads(t[5] or "{}"),
+                    "llm_comment": str(t[6] or ""),
+                    "llm_model": str(t[7] or ""),
+                    "updated_at": str(t[8]),
+                }
+                for t in turn_rows
+            ],
+        }
+
+    def save_bo3_turn_analysis(
+        self,
+        session_id: str,
+        game_number: int,
+        turn_number: int,
+        analysis: Dict[str, Any],
+        engine_version: str = EQUITY_ENGINE_VERSION,
+        rng_samples: int = 128,
+        llm_comment: str = "",
+        llm_model: str = "",
+    ) -> str:
+        """Persist a single turn's GPU/HiGHS Nash audit keyed by `<session_id>:G<g>:T<t>`."""
+        sid = str(session_id or "").strip()
+        turn_key = f"{sid}:G{int(game_number)}:T{int(turn_number)}"
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._db_lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO bo3_turn_analyses (
+                    turn_key, session_id, game_number, turn_number,
+                    engine_version, rng_samples, analysis_json,
+                    llm_comment, llm_model, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                [
+                    turn_key,
+                    sid,
+                    int(game_number),
+                    int(turn_number),
+                    str(engine_version or EQUITY_ENGINE_VERSION),
+                    int(rng_samples or 128),
+                    json.dumps(analysis or {}, ensure_ascii=False),
+                    str(llm_comment or ""),
+                    str(llm_model or ""),
+                    now,
+                ],
+            )
+        return turn_key
+
+    def update_bo3_turn_llm_comment(
+        self,
+        session_id: str,
+        game_number: int,
+        turn_number: int,
+        comment: str,
+        model: str = "",
+    ) -> bool:
+        """Update only `llm_comment` and `llm_model` on a persisted Bo3 turn analysis row."""
+        turn_key = f"{str(session_id or '').strip()}:G{int(game_number)}:T{int(turn_number)}"
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._db_lock:
+            cur = self.conn.execute(
+                """
+                UPDATE bo3_turn_analyses
+                SET llm_comment = ?, llm_model = ?, updated_at = ?
+                WHERE turn_key = ?;
+                """,
+                [str(comment or ""), str(model or ""), now, turn_key],
+            )
+            return bool(cur.rowcount)
+
+    # ------------------------------------------------------------------
+    # Canonical Turn-by-Turn Telemetry Table (`telemetry_turns`)
+    # ------------------------------------------------------------------
+
+    def upsert_telemetry_turns(
+        self,
+        records: Sequence[Any],
+        team_folder: str = "default",
+        preserve_existing_llm: bool = True,
+    ) -> int:
+        """Persist 1 row per battle turn (`match_id:G<game>:T<turn>`) into DuckDB `telemetry_turns`."""
+        tf_clean = re.sub(r"[^a-zA-Z0-9_-]", "_", str(team_folder or "default").strip()) or "default"
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        written = 0
+        with self._db_lock:
+            for rec in records:
+                d = rec.to_dict() if hasattr(rec, "to_dict") else dict(rec)
+                mid = str(d.get("match_id") or "").strip()
+                if not mid:
+                    continue
+                t_num = int(d.get("turn") or 0)
+                g_num = int(d.get("game_number") or 1)
+                turn_rec_id = f"{mid}:G{g_num}:T{t_num}"
+                comment_val = str(d.get("comment") or "")
+                llm_model_val = str(d.get("llm_model") or "")
+                if preserve_existing_llm and not llm_model_val:
+                    prev = self.conn.execute(
+                        "SELECT comment, llm_model FROM telemetry_turns WHERE turn_record_id = ?;",
+                        [turn_rec_id],
+                    ).fetchone()
+                    if prev and str(prev[1] or "").strip():
+                        comment_val = str(prev[0] or comment_val)
+                        llm_model_val = str(prev[1] or "")
+
+                self.conn.execute(
+                    """
+                    INSERT OR REPLACE INTO telemetry_turns (
+                        turn_record_id, team_folder, match_id, timestamp, turn,
+                        regulation, format_name, game_number, replay_id,
+                        trainer_1, trainer_2, trainer_1_elo, trainer_2_elo,
+                        trainer_1_active_1, trainer_1_active_2, trainer_2_active_1, trainer_2_active_2,
+                        trainer_1_moves, trainer_2_moves,
+                        damage_dealt_to_trainer_2, damage_dealt_to_trainer_1,
+                        faints_this_turn, variance_events, weather, terrain, field_conditions, winner,
+                        nash_value, qre_value, actual_ev, cvar_10, nash_regret, nash_pct,
+                        ieds_survived, strict_dominated_by, top_nash_action, verdict_key,
+                        skill_delta, luck_delta, telemetry_tags,
+                        comment, llm_model, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    [
+                        turn_rec_id,
+                        tf_clean,
+                        mid,
+                        str(d.get("timestamp") or now),
+                        t_num,
+                        str(d.get("regulation") or "reg_md"),
+                        str(d.get("format_name") or ""),
+                        g_num,
+                        str(d.get("replay_id") or ""),
+                        str(d.get("trainer_1") or "trainer_1"),
+                        str(d.get("trainer_2") or "trainer_2"),
+                        str(d.get("trainer_1_elo") or ""),
+                        str(d.get("trainer_2_elo") or ""),
+                        str(d.get("trainer_1_active_1") or "None"),
+                        str(d.get("trainer_1_active_2") or "None"),
+                        str(d.get("trainer_2_active_1") or "None"),
+                        str(d.get("trainer_2_active_2") or "None"),
+                        str(d.get("trainer_1_moves") or ""),
+                        str(d.get("trainer_2_moves") or ""),
+                        float(d.get("damage_dealt_to_trainer_2") or 0.0),
+                        float(d.get("damage_dealt_to_trainer_1") or 0.0),
+                        str(d.get("faints_this_turn") or "None"),
+                        str(d.get("variance_events") or "None"),
+                        str(d.get("weather") or "Clear"),
+                        str(d.get("terrain") or "None"),
+                        str(d.get("field_conditions") or "None"),
+                        str(d.get("winner") or "Unknown"),
+                        float(d.get("nash_value") or 0.0),
+                        float(d.get("qre_value") or 0.0),
+                        float(d.get("actual_ev") or 0.0),
+                        float(d.get("cvar_10") or 0.0),
+                        float(d.get("nash_regret") or 0.0),
+                        float(d.get("nash_pct") or 0.0),
+                        bool(d.get("ieds_survived", True)),
+                        str(d.get("strict_dominated_by") or ""),
+                        str(d.get("top_nash_action") or ""),
+                        str(d.get("verdict_key") or ""),
+                        float(d.get("skill_delta") or 0.0),
+                        float(d.get("luck_delta") or 0.0),
+                        str(d.get("telemetry_tags") or ""),
+                        comment_val,
+                        llm_model_val,
+                        now,
+                    ],
+                )
+                written += 1
+        return written
+
+    def update_telemetry_turn_comments(
+        self,
+        match_id: str,
+        comments_by_turn: Dict[int, str],
+        game_number: Optional[int] = None,
+        llm_model: str = "",
+    ) -> int:
+        """Update `comment` and `llm_model` for turns of `match_id` inside DuckDB `telemetry_turns`."""
+        mid = str(match_id or "").strip()
+        if not mid or not comments_by_turn:
+            return 0
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        updated = 0
+        with self._db_lock:
+            for t_num, cmt in comments_by_turn.items():
+                if game_number is not None:
+                    cur = self.conn.execute(
+                        """
+                        UPDATE telemetry_turns
+                        SET comment = ?, llm_model = ?, updated_at = ?
+                        WHERE match_id = ? AND turn = ? AND game_number = ?;
+                        """,
+                        [str(cmt or ""), str(llm_model or ""), now, mid, int(t_num), int(game_number)],
+                    )
+                else:
+                    cur = self.conn.execute(
+                        """
+                        UPDATE telemetry_turns
+                        SET comment = ?, llm_model = ?, updated_at = ?
+                        WHERE match_id = ? AND turn = ?;
+                        """,
+                        [str(cmt or ""), str(llm_model or ""), now, mid, int(t_num)],
+                    )
+                updated += int(getattr(cur, "rowcount", 0) or 0)
+        return updated
+
+    def list_telemetry_turn_rows(
+        self,
+        team_folder: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return stored turn-by-turn telemetry rows ordered chronologically."""
+        req = str(team_folder or "").strip()
+        sql = """
+            SELECT
+                turn_record_id, team_folder, match_id, timestamp, turn,
+                regulation, format_name, game_number, replay_id,
+                trainer_1, trainer_2, trainer_1_elo, trainer_2_elo,
+                trainer_1_active_1, trainer_1_active_2, trainer_2_active_1, trainer_2_active_2,
+                trainer_1_moves, trainer_2_moves,
+                damage_dealt_to_trainer_2, damage_dealt_to_trainer_1,
+                faints_this_turn, variance_events, weather, terrain, field_conditions, winner,
+                nash_value, qre_value, actual_ev, cvar_10, nash_regret, nash_pct,
+                ieds_survived, strict_dominated_by, top_nash_action, verdict_key,
+                skill_delta, luck_delta, telemetry_tags,
+                comment, llm_model, updated_at
+            FROM telemetry_turns
+        """
+        params: List[Any] = []
+        if req and req.lower() != "all":
+            clean_tf = re.sub(r"[^a-zA-Z0-9_-]", "_", req)
+            sql += " WHERE team_folder = ?"
+            params.append(clean_tf)
+        sql += " ORDER BY timestamp ASC, game_number ASC, turn ASC;"
+
+        cols = [
+            "turn_record_id", "team_folder", "match_id", "timestamp", "turn",
+            "regulation", "format_name", "game_number", "replay_id",
+            "trainer_1", "trainer_2", "trainer_1_elo", "trainer_2_elo",
+            "trainer_1_active_1", "trainer_1_active_2", "trainer_2_active_1", "trainer_2_active_2",
+            "trainer_1_moves", "trainer_2_moves",
+            "damage_dealt_to_trainer_2", "damage_dealt_to_trainer_1",
+            "faints_this_turn", "variance_events", "weather", "terrain", "field_conditions", "winner",
+            "nash_value", "qre_value", "actual_ev", "cvar_10", "nash_regret", "nash_pct",
+            "ieds_survived", "strict_dominated_by", "top_nash_action", "verdict_key",
+            "skill_delta", "luck_delta", "telemetry_tags",
+            "comment", "llm_model", "updated_at",
+        ]
+        with self._db_lock:
+            rows = self.conn.execute(sql, params).fetchall()
+        return [{col: r[idx] for idx, col in enumerate(cols)} for r in rows]
+
+    def list_telemetry_team_folders(self) -> List[str]:
+        """Return distinct sorted team folder names recorded in `telemetry_turns`."""
+        with self._db_lock:
+            rows = self.conn.execute(
+                "SELECT DISTINCT team_folder FROM telemetry_turns WHERE team_folder != '' ORDER BY team_folder ASC;"
+            ).fetchall()
+        return [str(r[0]) for r in rows if r and str(r[0]).strip()]
+
+    def get_bo3_turn_analyses_map(
+        self,
+        session_id: str,
+        game_number: Optional[int] = None,
+    ) -> Dict[Tuple[int, int], Dict[str, Any]]:
+        """Return persisted `bo3_turn_analyses` JSON payloads indexed by `(game_number, turn_number)`."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            return {}
+        sql = "SELECT game_number, turn_number, analysis_json, llm_comment, llm_model FROM bo3_turn_analyses WHERE session_id = ?"
+        params: List[Any] = [sid]
+        if game_number is not None and int(game_number) > 0:
+            sql += " AND game_number = ?"
+            params.append(int(game_number))
+        sql += " ORDER BY game_number ASC, turn_number ASC;"
+        with self._db_lock:
+            rows = self.conn.execute(sql, params).fetchall()
+        out: Dict[Tuple[int, int], Dict[str, Any]] = {}
+        for g_n, t_n, raw_json, llm_cmt, llm_mod in rows:
+            try:
+                payload = json.loads(raw_json or "{}")
+            except Exception:
+                payload = {}
+            if isinstance(payload, dict):
+                if llm_cmt:
+                    payload.setdefault("saved_llm_comment", str(llm_cmt))
+                if llm_mod:
+                    payload.setdefault("saved_llm_model", str(llm_mod))
+                out[(int(g_n), int(t_n))] = payload
+        return out

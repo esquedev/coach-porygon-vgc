@@ -133,16 +133,20 @@ if "!NEED_INSTALL!"=="1" (
     echo [3/4] All .venv dependencies verified - PyTorch, DuckDB, SciPy, NumPy, MiniRacer.
 )
 
-REM 5. Parse optional --host / --port / --no-browser (--no-browser is launcher-only, never forwarded)
+REM 5. Parse optional --host / --port / --no-browser / --no-llm
 set "STUDIO_HOST=127.0.0.1"
 set "STUDIO_PORT=8765"
 set "NEXT_IS="
 set "SERVER_ARGS="
 set "NO_BROWSER="
+set "NO_LLM="
 if defined COACH_NO_BROWSER set "NO_BROWSER=1"
+if defined COACH_NO_LLM set "NO_LLM=1"
 for %%A in (%*) do (
     if "%%~A"=="--no-browser" (
         set "NO_BROWSER=1"
+    ) else if "%%~A"=="--no-llm" (
+        set "NO_LLM=1"
     ) else (
         set "SERVER_ARGS=!SERVER_ARGS! %%~A"
         if "!NEXT_IS!"=="host" (
@@ -162,6 +166,9 @@ set "URL_HOST=!STUDIO_HOST!"
 if "!URL_HOST!"=="0.0.0.0" set "URL_HOST=127.0.0.1"
 set "STUDIO_URL=http://!URL_HOST!:!STUDIO_PORT!/"
 
+REM 5b. Auto-ensure Local LLM (Ollama + qwen2.5:3b-instruct) without blocking Studio launch
+if not defined NO_LLM call :ensure_local_llm
+
 REM 6. Boot the Replay Coach Studio HTTP/SSE server and safely open the browser
 set "PYTHONPATH=src;."
 echo [4/4] Starting Replay Coach Studio at !STUDIO_URL!
@@ -169,7 +176,7 @@ echo       Press Ctrl+C in this window to stop the server.
 echo.
 
 if not defined NO_BROWSER (
-    start "" /b "%VENV_PY%" -c "import sys, time, urllib.request, webbrowser; u=sys.argv[1]; [time.sleep(0.4) or (urllib.request.urlopen(u+'api/state', timeout=0.5).status==200 and (webbrowser.open(u) or sys.exit(0))) for _ in range(75)]" "!STUDIO_URL!"
+    start "" /b "%VENV_PY%" -c "import sys,time,urllib.request,webbrowser; u=sys.argv[1]; exec('for _ in range(75):\n time.sleep(0.4)\n try:\n  if urllib.request.urlopen(u+\"api/state\",timeout=0.5).status==200: webbrowser.open(u); break\n except Exception: pass')" "!STUDIO_URL!"
 )
 "%VENV_PY%" -m apps.replay_coach.server !SERVER_ARGS!
 set "RC=!ERRORLEVEL!"
@@ -202,6 +209,42 @@ exit /b 0
 :torch_cuda_ok
 "%VENV_PY%" -c "import sys, torch; sys.exit(0 if (getattr(torch.version, 'cuda', None) and torch.cuda.is_available()) else 1)" >nul 2>&1
 exit /b %ERRORLEVEL%
+
+:ensure_local_llm
+set "LLM_URL=%COACH_PORYGON_LLM_URL%"
+if not defined LLM_URL set "LLM_URL=http://127.0.0.1:11434"
+set "LLM_EXPLICIT_MODEL=%COACH_PORYGON_LLM_MODEL%"
+set "LLM_MODEL=%COACH_PORYGON_LLM_MODEL%"
+if not defined LLM_MODEL set "LLM_MODEL=qwen2.5:3b-instruct"
+set "OLLAMA_EXE="
+if exist "%LOCALAPPDATA%\Programs\Ollama\ollama.exe" set "OLLAMA_EXE=%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
+if not defined OLLAMA_EXE for /f "usebackq delims=" %%P in (`where $PATH:ollama 2^>nul`) do if not defined OLLAMA_EXE set "OLLAMA_EXE=%%P"
+set "LLM_UP=0"
+"%VENV_PY%" -c "import sys, urllib.request; urllib.request.urlopen(sys.argv[1].rstrip('/') + '/api/tags', timeout=1.0)" "!LLM_URL!" >nul 2>&1
+if not errorlevel 1 (
+    set "LLM_UP=1"
+) else if defined OLLAMA_EXE (
+    echo [LLM] Starting local Ollama daemon...
+    start "" /b "!OLLAMA_EXE!" serve >nul 2>&1
+    "%VENV_PY%" -c "import sys,time,urllib.request; u=sys.argv[1].rstrip('/')+'/api/tags'; exec('for _ in range(16):\n time.sleep(0.5)\n try:\n  if urllib.request.urlopen(u,timeout=0.6).status==200: sys.exit(0)\n except Exception: pass\nsys.exit(1)')" "!LLM_URL!" >nul 2>&1
+    if not errorlevel 1 set "LLM_UP=1"
+) else (
+    echo [LLM] Ollama not found ^(optional^). Install via: winget install Ollama.Ollama
+    echo       Studio will use grounded witness commentary automatically until Ollama is installed.
+)
+if "!LLM_UP!"=="1" (
+    "%VENV_PY%" -c "import json, sys, urllib.request; d=json.loads(urllib.request.urlopen(sys.argv[1].rstrip('/')+'/api/tags', timeout=1.5).read().decode('utf-8','replace')); want=sys.argv[2]; explicit=bool(sys.argv[3]); names=[str(m.get('name') or m.get('model') or '') for m in (d.get('models') or []) if m.get('name') or m.get('model')]; ok=(any(want == n or (want.split(':')[0]+':' in n and want in n) for n in names) if explicit else bool(names)); sys.exit(0 if ok else 1)" "!LLM_URL!" "!LLM_MODEL!" "!LLM_EXPLICIT_MODEL!" >nul 2>&1
+    if errorlevel 1 (
+        if defined OLLAMA_EXE (
+            echo [LLM] Pulling !LLM_MODEL! once for local VGC commentary...
+            "!OLLAMA_EXE!" pull "!LLM_MODEL!"
+            if errorlevel 1 echo [WARN] Could not pull !LLM_MODEL! - Studio will use deterministic witness fallback.
+        )
+    ) else (
+        echo [LLM] Ollama ready ^(!LLM_URL!^).
+    )
+)
+exit /b 0
 
 :install_cuda_torch
 REM NEVER uninstall first: pip downloads before it replaces, so an offline/failed attempt keeps the working torch.

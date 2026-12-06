@@ -425,6 +425,93 @@ class TestOpponentSetInferencer(unittest.TestCase):
             self.assertIsNotNone(mon.nature)
             self.assertEqual(len(mon.moves), 4)
 
+    def test_closed_sheet_bo1_without_ots_end_to_end(self) -> None:
+        """Strip |showteam| from a real Bo1 replay and verify strict default vs. closed-sheet synthesis."""
+        from apps.replay_coach.gpu_coach_engine import GPUReplayCoachEngine
+        from apps.replay_coach.ots_db import OTSRosterDatabase
+        from apps.replay_coach.protocol_parser import parse_showdown_replay
+        from engine.db_registry import use_regulation
+        import tempfile
+
+        replay_path = REPO_ROOT / "apps" / "replay_coach" / "sample_data" / "matchagotme_g1.html"
+        t1_paste_path = REPO_ROOT / "data" / "teams" / "char_y_v4.txt"
+        self.assertTrue(replay_path.is_file())
+        self.assertTrue(t1_paste_path.is_file())
+
+        raw_html = replay_path.read_text(encoding="utf-8")
+        stripped_lines = [
+            ln for ln in raw_html.splitlines() if not ln.lstrip().startswith("|showteam|")
+        ]
+        closed_sheet_html = "\n".join(stripped_lines)
+
+        t1_sets = parse_showdown_paste(t1_paste_path.read_text(encoding="utf-8"))
+        with use_regulation("reg_mc"):
+            rep_cs = parse_showdown_replay(
+                closed_sheet_html,
+                pov_trainer="treces_gc",
+                trainer_1_ots_sets=t1_sets,
+            )
+            self.assertEqual(rep_cs.trainer_2_showteam_ots, {})
+            self.assertEqual(len(rep_cs.trainer_2_preview), 6)
+            self.assertGreaterEqual(len(rep_cs.trainer_2_revealed_sets), 3)
+
+            # 1. Default strict OTS mode still raises MissingOTSError
+            with self.assertRaises(MissingOTSError):
+                self.inferencer.infer_series(
+                    trainer_1_sets=t1_sets,
+                    trainer_2_ots_sets={},
+                    replays=[rep_cs],
+                    trainer_1_name="treces_gc",
+                    trainer_2_name="MatchaGotMe",
+                )
+
+            # 2. Closed-sheet mode synthesizes 6 legal 66-SP sets preserving battle-revealed clues
+            report = self.inferencer.infer_series(
+                trainer_1_sets=t1_sets,
+                trainer_2_ots_sets={},
+                replays=[rep_cs],
+                trainer_1_name="treces_gc",
+                trainer_2_name="MatchaGotMe",
+                allow_closed_sheet=True,
+            )
+            self.assertTrue(report.closed_sheet_inferred)
+            self.assertEqual(len(report.pokemon_inferences), 6)
+
+            seen_items = set()
+            for sp, inf in report.pokemon_inferences.items():
+                self.assertEqual(inf.default_spread.total_sp, 66)
+                self.assertTrue(bool(inf.ability))
+                self.assertTrue(bool(inf.nature))
+                self.assertEqual(len(inf.moves), 4, f"{sp} should synthesize 4 legal moves")
+                if inf.item:
+                    self.assertNotIn(inf.item.lower(), seen_items, f"Item Clause violated: {inf.item}")
+                    seen_items.add(inf.item.lower())
+
+            # Battle-revealed moves on Incineroar & Primarina must be locked in
+            inc_inf = report.pokemon_inferences["Incineroar"]
+            self.assertIn("Flare Blitz", inc_inf.moves)
+            self.assertIn("Fake Out", inc_inf.moves)
+            self.assertIn("Flare Blitz", inc_inf.revealed_clues.get("revealed_moves", []))
+            prim_inf = report.pokemon_inferences["Primarina"]
+            self.assertIn("Hyper Voice", prim_inf.moves)
+
+            # 3. Synthesized sets run cleanly through Turn-1 GPU Tensor Core analysis
+            rep_final = parse_showdown_replay(
+                closed_sheet_html,
+                pov_trainer="treces_gc",
+                trainer_1_ots_sets=t1_sets,
+                trainer_2_ots_sets=report.primary_sets,
+            )
+            with tempfile.TemporaryDirectory(prefix="porygon_cs_test_") as tmp_dir:
+                db = OTSRosterDatabase(db_path=Path(tmp_dir) / "cs.duckdb")
+                try:
+                    eng = GPUReplayCoachEngine(ots_db=db, device="cpu")
+                    t1_res = eng.analyze_turn(rep_final, turn_number=1, num_mc=16)
+                    self.assertEqual(t1_res["turn"], 1)
+                    self.assertIn("nash_value", t1_res)
+                finally:
+                    db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

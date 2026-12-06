@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -20,11 +21,9 @@ import urllib.request
 from typing import Any, Dict, Set
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DIR = REPO_ROOT / "src" / "engine" / "data" / "showdown"
-RAW_CACHE_DIR = OUTPUT_DIR / "raw_ts"
+SHOWDOWN_ROOT_DIR = REPO_ROOT / "src" / "engine" / "data" / "showdown"
 
-MOD_URL_BASE = "https://raw.githubusercontent.com/smogon/pokemon-showdown/master/data/mods/champions"
-BASE_URL_BASE = "https://raw.githubusercontent.com/smogon/pokemon-showdown/master/data"
+SUPPORTED_REGULATIONS = ("reg_mc", "reg_md")
 
 BANNED_NONSTANDARD = (
     "Past",
@@ -41,8 +40,6 @@ BANNED_TIERS = ("Illegal", "Unreleased")
 BANNED_CONDITIONS = frozenset(
     {
         "dynamax",
-        "commanded",
-        "commanding",
         "arceus",
         "silvally",
         "zacian",
@@ -60,6 +57,38 @@ LEGACY_MOVE_FIELDS = ("zMove", "maxMove")
 # 1. NETWORK & CACHING
 # ==============================================================================
 
+def _resolve_upstream_commit(
+    source_ref: str,
+    existing_manifest: Dict[str, Any] | None = None,
+    refresh: bool = False,
+) -> str:
+    """Resolve `source_ref` to an immutable upstream commit SHA when network is available."""
+    ref = str(source_ref or "master").strip()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+        return ref.lower()
+    if not refresh and existing_manifest:
+        prev_sha = str(existing_manifest.get("resolved_commit") or "").strip()
+        if prev_sha and str(existing_manifest.get("source_ref") or "") == ref:
+            return prev_sha
+
+    api_url = f"https://api.github.com/repos/smogon/pokemon-showdown/commits/{ref}"
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "User-Agent": "Coach-Porygon-VGC/2.0",
+            "Accept": "application/vnd.github.sha",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            sha = resp.read().decode("utf-8").strip()
+            if re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                return sha.lower()
+    except Exception:
+        pass
+    return ref
+
+
 def fetch_ts(url: str, cache_file: Path, refresh: bool = False) -> str:
     """Download a .ts file or read from local cache unless `refresh=True`."""
     if not refresh and cache_file.exists():
@@ -74,6 +103,8 @@ def fetch_ts(url: str, cache_file: Path, refresh: bool = False) -> str:
             return content
     except urllib.error.HTTPError as e:
         if e.code == 404:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text("", encoding="utf-8")
             return ""
         raise
 
@@ -278,24 +309,65 @@ def _write_jsonl(data: Dict[str, Any], target_path: Path, key_field: str = "id")
     return count
 
 
-def run_pipeline(refresh: bool = False) -> None:
-    print("======================================================================")
-    print("=== Coach Porygon: Ingesting & Pruning Champions Mod Dataset ===")
-    print(f"=== Cache Mode: {'REFRESH (download fresh .ts)' if refresh else 'LOCAL CACHE (pass --refresh to re-download)'} ===")
-    print("======================================================================")
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    RAW_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+def run_pipeline(
+    refresh: bool = False,
+    regulation: str = "reg_md",
+    source_ref: str = "master",
+    allow_overwrite_frozen: bool = False,
+) -> None:
+    clean_reg = str(regulation or "reg_md").strip().lower()
+    if clean_reg not in SUPPORTED_REGULATIONS:
+        raise ValueError(f"Unsupported regulation '{regulation}'. Expected one of {SUPPORTED_REGULATIONS}.")
 
-    # 1. Pokedex (Static, Base)
+    output_dir = SHOWDOWN_ROOT_DIR / clean_reg
+    raw_cache_dir = output_dir / "raw_ts"
+    manifest_path = output_dir / "manifest.json"
+    existing_manifest: Dict[str, Any] = {}
+    if manifest_path.is_file():
+        try:
+            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            existing_manifest = {}
+    if existing_manifest.get("frozen") is True and not allow_overwrite_frozen:
+        raise RuntimeError(
+            f"Regulation '{clean_reg}' is frozen in {manifest_path}. "
+            "Pass --allow-overwrite-frozen to overwrite a frozen regulation snapshot."
+        )
+
+    resolved_commit = _resolve_upstream_commit(
+        source_ref=source_ref,
+        existing_manifest=existing_manifest,
+        refresh=refresh,
+    )
+    mod_url_base = f"https://raw.githubusercontent.com/smogon/pokemon-showdown/{source_ref}/data/mods/champions"
+    base_url_base = f"https://raw.githubusercontent.com/smogon/pokemon-showdown/{source_ref}/data"
+
+    print("======================================================================")
+    print(f"=== Coach Porygon: Ingesting & Pruning Champions Dataset ({clean_reg}) ===")
+    print(f"=== Source Ref: {source_ref} ({resolved_commit[:12]}) | Cache Mode: {'REFRESH (download fresh .ts)' if refresh else 'LOCAL CACHE (pass --refresh to re-download)'} ===")
+    print("======================================================================")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    raw_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Pokedex (Static, Base + optional 404-safe Champions mod overlay)
     print("[*] Loading pokedex...")
-    base_pokedex_raw = fetch_ts(f"{BASE_URL_BASE}/pokedex.ts", RAW_CACHE_DIR / "base_pokedex.ts", refresh=refresh)
+    base_pokedex_raw = fetch_ts(f"{base_url_base}/pokedex.ts", raw_cache_dir / "base_pokedex.ts", refresh=refresh)
     base_pokedex = fast_parse_static_ts(base_pokedex_raw)
-    print(f"    Base: {len(base_pokedex)} entries")
+    mod_pokedex_raw = fetch_ts(f"{mod_url_base}/pokedex.ts", raw_cache_dir / "champ_pokedex.ts", refresh=refresh)
+    if mod_pokedex_raw.strip():
+        try:
+            mod_pokedex = fast_parse_static_ts(mod_pokedex_raw)
+        except Exception:
+            mod_pokedex = parse_showdown_table(mod_pokedex_raw)
+        base_pokedex = apply_mod_overlay(base_pokedex, mod_pokedex)
+        print(f"    Base + Mod overlay: {len(base_pokedex)} entries (Mod: {len(mod_pokedex)})")
+    else:
+        print(f"    Base: {len(base_pokedex)} entries")
 
     # 2. Moves (Base + Champions mod overlay via indentation parser)
     print("[*] Loading moves...")
-    base_moves_raw = fetch_ts(f"{BASE_URL_BASE}/moves.ts", RAW_CACHE_DIR / "base_moves.ts", refresh=refresh)
-    mod_moves_raw = fetch_ts(f"{MOD_URL_BASE}/moves.ts", RAW_CACHE_DIR / "champ_moves.ts", refresh=refresh)
+    base_moves_raw = fetch_ts(f"{base_url_base}/moves.ts", raw_cache_dir / "base_moves.ts", refresh=refresh)
+    mod_moves_raw = fetch_ts(f"{mod_url_base}/moves.ts", raw_cache_dir / "champ_moves.ts", refresh=refresh)
     base_moves = parse_showdown_table(base_moves_raw)
     mod_moves = parse_showdown_table(mod_moves_raw)
     moves = apply_mod_overlay(base_moves, mod_moves)
@@ -303,8 +375,8 @@ def run_pipeline(refresh: bool = False) -> None:
 
     # 3. Abilities (Base + Champions mod overlay)
     print("[*] Loading abilities...")
-    base_ab_raw = fetch_ts(f"{BASE_URL_BASE}/abilities.ts", RAW_CACHE_DIR / "base_abilities.ts", refresh=refresh)
-    mod_ab_raw = fetch_ts(f"{MOD_URL_BASE}/abilities.ts", RAW_CACHE_DIR / "champ_abilities.ts", refresh=refresh)
+    base_ab_raw = fetch_ts(f"{base_url_base}/abilities.ts", raw_cache_dir / "base_abilities.ts", refresh=refresh)
+    mod_ab_raw = fetch_ts(f"{mod_url_base}/abilities.ts", raw_cache_dir / "champ_abilities.ts", refresh=refresh)
     base_abilities = parse_showdown_table(base_ab_raw)
     mod_abilities = parse_showdown_table(mod_ab_raw)
     abilities = apply_mod_overlay(base_abilities, mod_abilities)
@@ -312,8 +384,8 @@ def run_pipeline(refresh: bool = False) -> None:
 
     # 4. Items (Base + Champions mod overlay)
     print("[*] Loading items...")
-    base_items_raw = fetch_ts(f"{BASE_URL_BASE}/items.ts", RAW_CACHE_DIR / "base_items.ts", refresh=refresh)
-    mod_items_raw = fetch_ts(f"{MOD_URL_BASE}/items.ts", RAW_CACHE_DIR / "champ_items.ts", refresh=refresh)
+    base_items_raw = fetch_ts(f"{base_url_base}/items.ts", raw_cache_dir / "base_items.ts", refresh=refresh)
+    mod_items_raw = fetch_ts(f"{mod_url_base}/items.ts", raw_cache_dir / "champ_items.ts", refresh=refresh)
     base_items = parse_showdown_table(base_items_raw)
     mod_items = parse_showdown_table(mod_items_raw)
     items = apply_mod_overlay(base_items, mod_items)
@@ -321,8 +393,8 @@ def run_pipeline(refresh: bool = False) -> None:
 
     # 5. Conditions (Base + Champions mod overlay)
     print("[*] Loading conditions...")
-    base_cond_raw = fetch_ts(f"{BASE_URL_BASE}/conditions.ts", RAW_CACHE_DIR / "base_conditions.ts", refresh=refresh)
-    mod_cond_raw = fetch_ts(f"{MOD_URL_BASE}/conditions.ts", RAW_CACHE_DIR / "champ_conditions.ts", refresh=refresh)
+    base_cond_raw = fetch_ts(f"{base_url_base}/conditions.ts", raw_cache_dir / "base_conditions.ts", refresh=refresh)
+    mod_cond_raw = fetch_ts(f"{mod_url_base}/conditions.ts", raw_cache_dir / "champ_conditions.ts", refresh=refresh)
     base_conditions = parse_showdown_table(base_cond_raw)
     mod_conditions = parse_showdown_table(mod_cond_raw)
     conditions = apply_mod_overlay(base_conditions, mod_conditions)
@@ -330,13 +402,13 @@ def run_pipeline(refresh: bool = False) -> None:
 
     # 6. Formats Data (Static: Champions Mod)
     print("[*] Loading formats-data...")
-    mod_formats_raw = fetch_ts(f"{MOD_URL_BASE}/formats-data.ts", RAW_CACHE_DIR / "champ_formats-data.ts", refresh=refresh)
+    mod_formats_raw = fetch_ts(f"{mod_url_base}/formats-data.ts", raw_cache_dir / "champ_formats-data.ts", refresh=refresh)
     formats_data = fast_parse_static_ts(mod_formats_raw)
     print(f"    Mod: {len(formats_data)} entries")
 
     # 7. Learnsets (Static: Champions Mod)
     print("[*] Loading Champions learnsets...")
-    mod_learnsets_raw = fetch_ts(f"{MOD_URL_BASE}/learnsets.ts", RAW_CACHE_DIR / "champ_learnsets.ts", refresh=refresh)
+    mod_learnsets_raw = fetch_ts(f"{mod_url_base}/learnsets.ts", raw_cache_dir / "champ_learnsets.ts", refresh=refresh)
     learnsets = fast_parse_static_ts(mod_learnsets_raw)
     print(f"    Champions Learnsets: {len(learnsets)} legal species movepools loaded.")
 
@@ -414,7 +486,9 @@ def run_pipeline(refresh: bool = False) -> None:
     }
     print(f"    [+] Items: Pruned {len(items)} -> {len(pruned_items)} legal Champions items.")
 
-    # 8f. Prune Abilities strictly to legal Regulation M-C Pokédex abilities
+    # 8f. Prune Abilities strictly to legal Champions Pokédex abilities.
+    # Allow dex-referenced abilities left marked `isNonstandard: "Future"` upstream (e.g., Special Order).
+    hard_banned_ability_tags = frozenset(BANNED_NONSTANDARD) - {"Future"}
     legal_ability_names: Set[str] = set()
     for p_data in pruned_pokedex.values():
         ab_map = p_data.get("abilities")
@@ -426,41 +500,118 @@ def run_pipeline(refresh: bool = False) -> None:
         a_id: a_data
         for a_id, a_data in abilities.items()
         if isinstance(a_data, dict)
-        and a_data.get("isNonstandard") not in BANNED_NONSTANDARD
+        and a_data.get("isNonstandard") not in hard_banned_ability_tags
         and str(a_data.get("name") or "").strip().lower() in legal_ability_names
     }
     print(f"    [+] Abilities: Pruned {len(abilities)} -> {len(pruned_abilities)} legal Champions dex abilities.")
 
-    # 8g. Prune Conditions (remove Dynamax, Commander, Arceus/Zacian/Zamazenta, Primal Weathers, Hail)
+    # 8g. Prune Conditions (remove Dynamax, Arceus/Zacian/Zamazenta, Primal Weathers, Hail)
     pruned_conditions = {
         c_id: c_data
         for c_id, c_data in conditions.items()
         if str(c_id).lower() not in BANNED_CONDITIONS
     }
+    if clean_reg == "reg_md":
+        for cond_id, cond_name in (("commanded", "Commanded"), ("commanding", "Commanding")):
+            if cond_id not in pruned_conditions:
+                pruned_conditions[cond_id] = {"id": cond_id, "name": cond_name, "effectType": "Condition"}
     print(f"    [+] Conditions: Pruned {len(conditions)} -> {len(pruned_conditions)} legal Champions conditions.")
 
+    # 8h. Prune Learnsets to legal Pokédex species + baseSpecies IDs
+    legal_learnset_ids: Set[str] = set(pruned_pokedex.keys())
+    for p_data in pruned_pokedex.values():
+        if isinstance(p_data, dict) and p_data.get("baseSpecies"):
+            legal_learnset_ids.add(re.sub(r"[^a-z0-9]", "", str(p_data["baseSpecies"]).lower()))
+    pruned_learnsets = {
+        l_id: l_data
+        for l_id, l_data in learnsets.items()
+        if re.sub(r"[^a-z0-9]", "", str(l_id).lower()) in legal_learnset_ids
+    }
+    print(f"    [+] Learnsets: Pruned {len(learnsets)} -> {len(pruned_learnsets)} legal Champions movepools.")
+
     # 9. Output Curated NDJSON Snapshots directly for DuckDB VGCDataRegistry
-    print("\n[*] Writing curated Champions NDJSON (.jsonl) files to src/engine/data/showdown/...")
+    print(f"\n[*] Writing curated Champions NDJSON (.jsonl) files to {output_dir}...")
     file_map = {
         "pokedex.jsonl": pruned_pokedex,
         "moves.jsonl": pruned_moves,
         "abilities.jsonl": pruned_abilities,
         "items.jsonl": pruned_items,
         "conditions.jsonl": pruned_conditions,
-        "learnsets.jsonl": learnsets,
+        "learnsets.jsonl": pruned_learnsets,
     }
 
+    counts_meta: Dict[str, int] = {}
     for filename, data in file_map.items():
-        target_path = OUTPUT_DIR / filename
+        target_path = output_dir / filename
         count = _write_jsonl(data, target_path, key_field="id")
+        counts_meta[filename.replace(".jsonl", "")] = count
         print(f"    [✓] Saved {filename} ({count} rows)")
 
+    delta_vs_mc: Dict[str, Any] = {}
+    mc_dir = SHOWDOWN_ROOT_DIR / "reg_mc"
+    if clean_reg != "reg_mc" and mc_dir.is_dir():
+        def _load_ids(path: Path) -> Dict[str, str]:
+            out_ids: Dict[str, str] = {}
+            if path.is_file():
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        obj = json.loads(line)
+                        out_ids[str(obj.get("id") or "")] = str(obj.get("name") or obj.get("id") or "")
+            return out_ids
+
+        mc_dex = _load_ids(mc_dir / "pokedex.jsonl")
+        mc_ab = _load_ids(mc_dir / "abilities.jsonl")
+        mc_mv = _load_ids(mc_dir / "moves.jsonl")
+        mc_it = _load_ids(mc_dir / "items.jsonl")
+        delta_vs_mc = {
+            "added_species": sorted(str(v.get("name") or k) for k, v in pruned_pokedex.items() if k not in mc_dex),
+            "removed_species": sorted(mc_dex[k] for k in mc_dex if k not in pruned_pokedex),
+            "added_abilities": sorted(str(v.get("name") or k) for k, v in pruned_abilities.items() if k not in mc_ab),
+            "added_moves": sorted(str(v.get("name") or k) for k, v in pruned_moves.items() if k not in mc_mv),
+            "added_items": sorted(str(v.get("name") or k) for k, v in pruned_items.items() if k not in mc_it),
+        }
+        print(
+            f"    [i] Delta vs reg_mc: +{len(delta_vs_mc['added_species'])} species, "
+            f"+{len(delta_vs_mc['added_abilities'])} abilities, "
+            f"+{len(delta_vs_mc['added_moves'])} moves, "
+            f"+{len(delta_vs_mc['added_items'])} items"
+        )
+
+    manifest_payload: Dict[str, Any] = {
+        "regulation": clean_reg,
+        "label": "Regulation M-D" if clean_reg == "reg_md" else "Regulation M-C",
+        "frozen": clean_reg == "reg_mc",
+        "source_ref": source_ref,
+        "resolved_commit": resolved_commit,
+        "fetched_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "counts": counts_meta,
+    }
+    if delta_vs_mc:
+        manifest_payload["delta_vs_reg_mc"] = delta_vs_mc
+    manifest_path.write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8")
+    print(f"    [✓] Saved manifest.json ({clean_reg})")
     print("\n[✓] Pipeline execution finished. Lightweight Champions NDJSON dataset ready.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Ingest and prune Pokémon Showdown Champions Mod data directly to DuckDB NDJSON (.jsonl)."
+        description="Ingest and prune Pokémon Showdown Champions Mod data directly to versioned DuckDB NDJSON (.jsonl)."
+    )
+    parser.add_argument(
+        "--regulation",
+        choices=SUPPORTED_REGULATIONS,
+        default="reg_md",
+        help="Target regulation snapshot folder under src/engine/data/showdown/ (default: reg_md).",
+    )
+    parser.add_argument(
+        "--source-ref",
+        default="master",
+        help="Git branch/tag/SHA on smogon/pokemon-showdown to fetch from (default: master).",
+    )
+    parser.add_argument(
+        "--allow-overwrite-frozen",
+        action="store_true",
+        help="Required to overwrite a frozen regulation snapshot such as reg_mc.",
     )
     parser.add_argument(
         "--refresh",
@@ -469,7 +620,12 @@ def main() -> None:
         help="Re-download fresh .ts source files from smogon/pokemon-showdown instead of using local raw_ts/ cache.",
     )
     args = parser.parse_args()
-    run_pipeline(refresh=args.refresh)
+    run_pipeline(
+        refresh=args.refresh,
+        regulation=args.regulation,
+        source_ref=args.source_ref,
+        allow_overwrite_frozen=args.allow_overwrite_frozen,
+    )
 
 
 if __name__ == "__main__":

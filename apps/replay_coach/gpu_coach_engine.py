@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
+from engine.db_registry import get_active_regulation, use_regulation
 from engine.solver.game_theory import (
     decode_joint_action,
     run_iterated_dominance_elimination,
@@ -29,9 +30,14 @@ from engine.solver.game_theory import (
     solve_zero_sum_nash,
 )
 from engine.solver.hybrid_scheduler import (
+    HybridPipelineConfig,
     HybridSchedulerStats,
+    HybridSuperbatchExecutor,
     HybridTurnScheduler,
     TurnWorkItem,
+    get_current_superbatch_cpu_label,
+    get_current_superbatch_cpu_slot,
+    halve_superbatch_on_oom,
     resolve_worker_topology,
 )
 from engine.solver.two_ply_lookahead import evaluate_two_ply_on_ieds_core
@@ -74,6 +80,19 @@ DEFAULT_EQUITY_SAMPLES_PATH: Path = Path("data/telemetry/equity_samples.jsonl")
 
 def _norm_id(s: str) -> str:
     return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+
+
+def _clone_compiled_state_to_device(comp: Any, target_device: torch.device) -> Any:
+    """Clone `CompiledBattleState` tensors onto `target_device` when Stage 2 runs on isolated CPU workers."""
+    cur_dev = getattr(comp, "device", None)
+    if cur_dev == target_device and getattr(comp.field_tensor, "device", None) == target_device:
+        return comp
+    cloned = copy.copy(comp)
+    cloned.field_tensor = comp.field_tensor.detach().to(device=target_device)
+    cloned.roster_tensor = comp.roster_tensor.detach().to(device=target_device)
+    cloned.moves_tensor = comp.moves_tensor.detach().to(device=target_device)
+    cloned.device = target_device
+    return cloned
 
 
 def append_equity_training_sample(
@@ -131,25 +150,27 @@ def _eval_bo3_turn_in_worker_process(
     num_mc: int,
     enable_two_ply: bool,
     worker_label: str,
+    regulation: str = "reg_mc",
 ) -> Dict[str, Any]:
     """Evaluate a single Bo3 turn inside an isolated Zero-GIL CPU worker process."""
     global _PROC_BO3_ENGINE
-    if _PROC_BO3_ENGINE is None:
-        _PROC_BO3_ENGINE = GPUReplayCoachEngine(
-            ots_db=None,  # type: ignore[arg-type]
-            device="cpu",
-            equity_samples_path=None,
+    with use_regulation(regulation):
+        if _PROC_BO3_ENGINE is None:
+            _PROC_BO3_ENGINE = GPUReplayCoachEngine(
+                ots_db=None,  # type: ignore[arg-type]
+                device="cpu",
+                equity_samples_path=None,
+            )
+        return _PROC_BO3_ENGINE.analyze_turn(
+            replay,
+            turn_number=turn_number,
+            min_prior=0.0,
+            num_mc=num_mc,
+            enable_two_ply=enable_two_ply,
+            log_cb=None,
+            cancel_event=None,
+            worker_label=worker_label,
         )
-    return _PROC_BO3_ENGINE.analyze_turn(
-        replay,
-        turn_number=turn_number,
-        min_prior=0.0,
-        num_mc=num_mc,
-        enable_two_ply=enable_two_ply,
-        log_cb=None,
-        cancel_event=None,
-        worker_label=worker_label,
-    )
 
 
 def _get_bo3_cpu_process_pool(num_workers: int, omp_threads: int) -> Any:
@@ -219,7 +240,7 @@ class GPUReplayCoachEngine:
             self.sm.device = actual_dev
             resolved_dev = actual_dev
         self.device_type: str = resolved_dev.type
-        self.tc = ShowdownTensorCompiler(registry=self.sc.registry, backend="torch", device=resolved_dev)
+        self.tc = ShowdownTensorCompiler(registry=None, backend="torch", device=resolved_dev)
         self.device_name = (
             torch.cuda.get_device_name(resolved_dev)
             if resolved_dev.type == "cuda"
@@ -391,29 +412,22 @@ class GPUReplayCoachEngine:
         prot_val = float(m_vec[MoveIdx.PROTECT_TYPE].item() if hasattr(m_vec[MoveIdx.PROTECT_TYPE], "item") else m_vec[MoveIdx.PROTECT_TYPE])
         return prot_val <= 0.5
 
-    def analyze_turn(
+    def _run_turn_stage1_gpu(
         self,
         replay: ParsedReplay,
-        turn_number: int,
+        snap: TurnSnapshot,
         min_prior: float = 0.0,
         num_mc: int = 128,
-        force_recompute: bool = False,
-        enable_two_ply: bool = False,
         log_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         worker_label: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Run full Tensor Core IEDS + Nash + QRE + Zero-AI Commentary for one turn."""
+        """Stage 1: Compile snapshot, prune 26x26 actions, and simulate payoffs onto CPU arrays."""
         if cancel_event is not None and cancel_event.is_set():
             raise AnalysisCancelledError("Analysis cancelled before turn start.")
+        turn_number = int(snap.turn_number)
         active_worker = str(worker_label or ("GPU" if self.device_type == "cuda" else "CPU")).strip()
-
-        # min_prior is permanently locked to 0.0 (strictly mathematical pruner, zero heuristics)
         min_prior = 0.0
-        snap = next((t for t in replay.turns if t.turn_number == turn_number), None)
-        if snap is None:
-            raise ValueError(f"Turn {turn_number} not found in replay {replay.replay_id}")
-
         turn_logs: List[Dict[str, Any]] = []
 
         def _emit_log(
@@ -448,7 +462,6 @@ class GPUReplayCoachEngine:
                 except Exception:
                     pass
 
-        # Always execute live Tensor Core computation (no stale turn-result caching)
         t0 = time.time()
         with self._gpu_lock:
             if cancel_event is not None and cancel_event.is_set():
@@ -624,6 +637,101 @@ class GPUReplayCoachEngine:
                 U_mean = res.stats.mean_utility.detach().cpu().numpy().astype(np.float64)
                 U_cvar = res.stats.cvar_10_utility.detach().cpu().numpy().astype(np.float64)
                 U_win = res.stats.win_turn_prob.detach().cpu().numpy().astype(np.float64)
+                del res, t1_t, t2_t
+
+        return {
+            "turn_number": turn_number,
+            "snap": snap,
+            "comp": comp,
+            "c1_np": c1_np,
+            "c2_np": c2_np,
+            "B1": int(B1),
+            "B2": int(B2),
+            "actual_t1": actual_t1,
+            "actual_t2": actual_t2,
+            "fl1_a": fl1_a,
+            "fl1_b": fl1_b,
+            "fl2_a": fl2_a,
+            "fl2_b": fl2_b,
+            "num_mc": int(num_mc),
+            "t0": t0,
+            "turn_logs": turn_logs,
+            "active_worker": active_worker,
+            "U_risk": U_risk,
+            "U_mean": U_mean,
+            "U_cvar": U_cvar,
+            "U_win": U_win,
+        }
+
+    def _run_turn_stage2_cpu(
+        self,
+        stage1: Dict[str, Any],
+        replay: ParsedReplay,
+        enable_two_ply: bool = False,
+        log_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        worker_label_override: Optional[str] = None,
+        hardware_device_override: Optional[str] = None,
+        stage2_engine: Optional["GPUReplayCoachEngine"] = None,
+    ) -> Dict[str, Any]:
+        """Stage 2: Execute IEDS, optional 2-Ply, HiGHS Nash LP, Logit QRE, Fidelity, and Commentary on CPU."""
+        turn_number = int(stage1["turn_number"])
+        snap = stage1["snap"]
+        comp = stage1["comp"]
+        c1_np = stage1["c1_np"]
+        c2_np = stage1["c2_np"]
+        B1 = int(stage1["B1"])
+        B2 = int(stage1["B2"])
+        actual_t1 = stage1["actual_t1"]
+        actual_t2 = stage1["actual_t2"]
+        fl1_a = bool(stage1["fl1_a"])
+        fl1_b = bool(stage1["fl1_b"])
+        fl2_a = bool(stage1["fl2_a"])
+        fl2_b = bool(stage1["fl2_b"])
+        num_mc = int(stage1["num_mc"])
+        t0 = float(stage1["t0"])
+        turn_logs: List[Dict[str, Any]] = list(stage1["turn_logs"])
+        stage1_worker = str(stage1["active_worker"])
+        active_worker = str(worker_label_override or stage1_worker)
+        hw_device_lbl = str(hardware_device_override or self.device_name)
+        s2_eng = stage2_engine if stage2_engine is not None else self
+        comp_s2 = _clone_compiled_state_to_device(comp, s2_eng.sm.device)
+        U_risk = stage1["U_risk"]
+        U_mean = stage1["U_mean"]
+        U_cvar = stage1["U_cvar"]
+        U_win = stage1["U_win"]
+
+        def _emit_log(
+            phase: str,
+            es_vgc: str,
+            en_vgc: str,
+            es_sci: str,
+            en_sci: str,
+            in_place: bool = False,
+            extra: Optional[Dict[str, Any]] = None,
+        ) -> None:
+            entry: Dict[str, Any] = {
+                "turn": int(turn_number),
+                "phase": phase,
+                "in_place": bool(in_place),
+                "compute_worker": active_worker,
+                "hardware_device": hw_device_lbl,
+                "messages": {
+                    "es_vgc": es_vgc,
+                    "en_vgc": en_vgc,
+                    "es_scientific": es_sci,
+                    "en_scientific": en_sci,
+                },
+            }
+            if extra:
+                entry.update(extra)
+            if not in_place:
+                turn_logs.append(entry)
+            if log_cb is not None:
+                try:
+                    log_cb(entry)
+                except Exception:
+                    pass
 
         if cancel_event is not None and cancel_event.is_set():
             raise AnalysisCancelledError("Analysis cancelled after simulation step.")
@@ -648,13 +756,13 @@ class GPUReplayCoachEngine:
             f"IEDS Dominance: Strict Strats_1 {B1}->{ieds_strict.num_trainer_1_surviving} ({ieds_strict.rounds_executed}r), Weak->{ieds_weak.num_trainer_1_surviving} · Strats_2 {B2}->{ieds_strict.num_trainer_2_surviving} ({t_ieds_s*1000:.1f}ms)",
         )
 
-        # Optional Selective 2-Ply Lookahead on the Strict-IEDS surviving core
+        # Optional Selective 2-Ply Lookahead on the Strict-IEDS surviving core (isolated on s2_eng)
         two_ply_meta: Dict[str, Any] = {"enabled": False, "cells_evaluated": 0, "elapsed_s": 0.0, "gamma": 0.35}
         if enable_two_ply:
-            with self._gpu_lock:
+            with s2_eng._gpu_lock:
                 tp_res = evaluate_two_ply_on_ieds_core(
-                    sm=self.sm,
-                    comp=comp,
+                    sm=s2_eng.sm,
+                    comp=comp_s2,
                     c1_np=c1_np,
                     c2_np=c2_np,
                     U_risk_ply1=U_risk,
@@ -748,13 +856,13 @@ class GPUReplayCoachEngine:
                 actual_t2 = (int(c2_np[idx_act2, 0]), int(c2_np[idx_act2, 1]))
 
         k_ko = max(256, num_mc)
-        with self._gpu_lock, torch.inference_mode():
-            res_act = self.sm.step(
-                comp.field_tensor,
-                comp.roster_tensor,
-                comp.moves_tensor,
-                torch.tensor([[actual_t1[0], actual_t1[1]]], dtype=torch.long, device=self.sm.device),
-                torch.tensor([[actual_t2[0], actual_t2[1]]], dtype=torch.long, device=self.sm.device),
+        with s2_eng._gpu_lock, torch.inference_mode():
+            res_act = s2_eng.sm.step(
+                comp_s2.field_tensor,
+                comp_s2.roster_tensor,
+                comp_s2.moves_tensor,
+                torch.tensor([[actual_t1[0], actual_t1[1]]], dtype=torch.long, device=s2_eng.sm.device),
+                torch.tensor([[actual_t2[0], actual_t2[1]]], dtype=torch.long, device=s2_eng.sm.device),
                 num_mc_samples=k_ko,
                 rng_seed=909090 + turn_number * 131,
                 cancel_event=cancel_event,
@@ -823,8 +931,8 @@ class GPUReplayCoachEngine:
         best_opp_idx = int(opp_sorted_all[0]) if opp_sorted_all else idx_act2
         best_t1_pair = (int(c1_np[best_row_idx, 0]), int(c1_np[best_row_idx, 1]))
         best_t2_pair = (int(c2_np[best_opp_idx, 0]), int(c2_np[best_opp_idx, 1]))
-        equity_breakdown = self._compute_equity_attribution(
-            comp=comp,
+        equity_breakdown = s2_eng._compute_equity_attribution(
+            comp=comp_s2,
             best_t1=best_t1_pair,
             best_t2=best_t2_pair,
             played_t1=actual_t1,
@@ -1004,13 +1112,26 @@ class GPUReplayCoachEngine:
             res_act=res_act,
         )
 
+        combined_worker_lbl = (
+            f"{stage1_worker}→{active_worker}"
+            if worker_label_override and active_worker != stage1_worker
+            else active_worker
+        )
+        combined_hw_lbl = (
+            f"{self.device_name} + {hw_device_lbl}"
+            if hardware_device_override and hw_device_lbl != self.device_name
+            else self.device_name
+        )
+
         payload = {
             "turn": turn_number,
             "elapsed_s": elapsed_s,
             "from_cache": False,
-            "device": self.device_name,
-            "hardware_device": self.device_name,
-            "compute_worker": active_worker,
+            "device": combined_hw_lbl,
+            "hardware_device": combined_hw_lbl,
+            "compute_worker": combined_worker_lbl,
+            "stage1_worker": stage1_worker,
+            "stage2_worker": active_worker,
             "matrix_shape": [int(B1), int(B2)],
             "total_timelines": int(B1 * B2 * num_mc),
             "nash_value": round(float(nash_sub.game_value), 4),
@@ -1042,6 +1163,39 @@ class GPUReplayCoachEngine:
         payload["telemetry_tags"] = classify_turn_telemetry_tags(payload)
         payload["luck_vs_skill"] = compute_turn_luck_vs_skill(payload)
         return payload
+
+    def analyze_turn(
+        self,
+        replay: ParsedReplay,
+        turn_number: int,
+        min_prior: float = 0.0,
+        num_mc: int = 128,
+        force_recompute: bool = False,
+        enable_two_ply: bool = False,
+        log_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        worker_label: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run full Tensor Core IEDS + Nash + QRE + Zero-AI Commentary for one turn."""
+        snap = next((t for t in replay.turns if t.turn_number == turn_number), None)
+        if snap is None:
+            raise ValueError(f"Turn {turn_number} not found in replay {replay.replay_id}")
+        stage1 = self._run_turn_stage1_gpu(
+            replay=replay,
+            snap=snap,
+            min_prior=min_prior,
+            num_mc=num_mc,
+            log_cb=log_cb,
+            cancel_event=cancel_event,
+            worker_label=worker_label,
+        )
+        return self._run_turn_stage2_cpu(
+            stage1=stage1,
+            replay=replay,
+            enable_two_ply=enable_two_ply,
+            log_cb=log_cb,
+            cancel_event=cancel_event,
+        )
 
     def _evaluate_replay_turn_fidelity(
         self,
@@ -1195,6 +1349,7 @@ class GPUReplayCoachEngine:
                 seen_snaps.add(tn)
                 target_snaps.append(s)
 
+        active_reg = get_active_regulation()
         has_cuda = self.device_type == "cuda"
         topo = resolve_worker_topology(
             mode=compute_mode,
@@ -1206,17 +1361,29 @@ class GPUReplayCoachEngine:
             self.estimate_turn_cost(replay, s.turn_number, num_mc=num_mc, enable_two_ply=enable_two_ply)
             for s in target_snaps
         ]
+        import os as _os
+
+        sb_cpu_lp_workers = min(6, max(1, int(_os.cpu_count() or 6)))
+        sb_will_run = bool(
+            topo["use_gpu"]
+            and str(compute_mode or "auto").lower() != "cpu_parallel"
+            and len(work_items) >= 2
+        )
         if on_scheduler_plan is not None:
             try:
                 on_scheduler_plan(
                     {
                         "mode": topo["mode"],
                         "use_gpu": topo["use_gpu"],
-                        "gpu_workers": topo.get("gpu_workers", 1 if topo["use_gpu"] else 0),
+                        "gpu_workers": 1 if sb_will_run else topo.get("gpu_workers", 1 if topo["use_gpu"] else 0),
                         "gpu_device_name": self.device_name if topo["use_gpu"] else None,
                         "cpu_device_name": "CPU (PyTorch)",
-                        "cpu_workers": topo["cpu_workers"],
+                        "cpu_workers": sb_cpu_lp_workers if sb_will_run else topo["cpu_workers"],
                         "threads_per_cpu_worker": topo["threads_per_cpu_worker"],
+                        "superbatch_enabled": sb_will_run,
+                        "superbatch_max_cells": 9,
+                        "superbatch_cpu_lp_workers": sb_cpu_lp_workers,
+                        "pipeline_arch": f"GPU-SB (<=9) -> {sb_cpu_lp_workers}x CPU-LP" if sb_will_run else str(topo["mode"]),
                         "total_scheduled_turns": len(work_items),
                         "turns": [
                             {"turn": w.turn_number, "b1": w.b1, "b2": w.b2, "cost": round(w.estimated_cost, 1)}
@@ -1227,7 +1394,116 @@ class GPUReplayCoachEngine:
             except Exception:
                 pass
 
-        # Use Zero-GIL Multi-Process CPU Worker Pool for full Hybrid CUDA AND Multi-Core CPU-Parallel runs (K >= 32)
+        if sb_will_run:
+            sb_cfg = HybridPipelineConfig(
+                max_superbatch_cells=9,
+                cpu_lp_workers=sb_cpu_lp_workers,
+            )
+            sb_exec = HybridSuperbatchExecutor(sb_cfg)
+            snap_by_turn = {int(s.turn_number): s for s in target_snaps}
+            # Pre-warm isolated CPU Stage-2 engines once on coordinator thread so workers never race DuckDB/tables init
+            for wi in range(sb_cpu_lp_workers):
+                self._get_cpu_worker_engine(wi)
+
+            def _sb_gpu_batch(chunk_items: Sequence[TurnWorkItem]) -> List[Dict[str, Any]]:
+                with use_regulation(active_reg):
+                    def _inner_chunk(sub_items: Sequence[TurnWorkItem]) -> List[Dict[str, Any]]:
+                        out_stage1: List[Dict[str, Any]] = []
+                        for it in sub_items:
+                            if on_worker_start is not None:
+                                on_worker_start(it.turn_number, "GPU-SB", self.device_name)
+                            s1_bundle = self._run_turn_stage1_gpu(
+                                replay=replay,
+                                snap=snap_by_turn[int(it.turn_number)],
+                                min_prior=0.0,
+                                num_mc=num_mc,
+                                log_cb=on_log,
+                                cancel_event=cancel_event,
+                                worker_label="GPU-SB",
+                            )
+                            if on_log is not None:
+                                try:
+                                    on_log(
+                                        {
+                                            "turn": int(it.turn_number),
+                                            "phase": "STAGE1_DONE",
+                                            "in_place": True,
+                                            "pct": 100,
+                                            "compute_worker": "GPU-SB",
+                                            "hardware_device": self.device_name,
+                                        }
+                                    )
+                                except Exception:
+                                    pass
+                            out_stage1.append(s1_bundle)
+                        return out_stage1
+
+                    res_list, _ = halve_superbatch_on_oom(
+                        chunk_items,
+                        _inner_chunk,
+                        max_cells=len(chunk_items),
+                        oom_min_cells=sb_cfg.oom_min_cells,
+                    )
+                    return res_list
+
+            def _sb_cpu_post(stage1_bundle: Dict[str, Any]) -> Dict[str, Any]:
+                with use_regulation(active_reg):
+                    cpu_lbl = get_current_superbatch_cpu_label("CPU-LP1")
+                    cpu_slot = get_current_superbatch_cpu_slot(0)
+                    cpu_s2_eng = self._get_cpu_worker_engine(cpu_slot)
+                    if on_worker_start is not None:
+                        on_worker_start(int(stage1_bundle["turn_number"]), cpu_lbl, "CPU HiGHS/LQRE")
+                    out = self._run_turn_stage2_cpu(
+                        stage1=stage1_bundle,
+                        replay=replay,
+                        enable_two_ply=enable_two_ply,
+                        log_cb=on_log,
+                        cancel_event=cancel_event,
+                        worker_label_override=cpu_lbl,
+                        hardware_device_override="CPU HiGHS/LQRE",
+                        stage2_engine=cpu_s2_eng,
+                    )
+                    return out
+
+            def _sb_done(res_dict: Dict[str, Any]) -> None:
+                if on_turn is not None:
+                    on_turn(res_dict)
+
+            def _sb_err(idx: int, exc: Exception) -> None:
+                if on_error is not None and 0 <= idx < len(work_items):
+                    on_error(work_items[idx].turn_number, "GPU-SB", exc)
+
+            ordered_results, sb_stats = sb_exec.execute(
+                items=work_items,
+                gpu_batch_runner=_sb_gpu_batch,
+                cpu_post_runner=_sb_cpu_post,
+                on_item_done=_sb_done,
+                on_item_error=_sb_err,
+                cancel_event=cancel_event,
+                progressive_item_submit=True,
+            )
+            stats = HybridSchedulerStats(
+                mode=str(topo["mode"]),
+                has_gpu=True,
+                gpu_workers=1,
+                cpu_workers=int(sb_stats.cpu_workers),
+                total_turns=len(work_items),
+                gpu_turns=len(ordered_results),
+                cpu_turns=len(ordered_results),
+                elapsed_s=float(sb_stats.elapsed_s),
+                worker_turn_map={
+                    int(r["turn"]): str(r.get("compute_worker") or "GPU-SB→CPU-LP1")
+                    for r in ordered_results
+                },
+                hardware_turn_map={
+                    int(r["turn"]): f"GPU SuperBatch (<=9) -> {sb_stats.cpu_workers}C Async HiGHS/LQRE"
+                    for r in ordered_results
+                },
+                execution_counts={int(r["turn"]): 1 for r in ordered_results},
+            )
+            return ordered_results, stats
+
+        # Use Zero-GIL Multi-Process CPU Worker Pool for CPU-Parallel or 2-Ply runs (K >= 32)
         # so multi-core CPU workers never contend for a single Python GIL!
         import os as _os
 
@@ -1266,58 +1542,61 @@ class GPUReplayCoachEngine:
                     pass
 
         def _gpu_run(item: TurnWorkItem, w_lbl: str) -> Dict[str, Any]:
-            stream = gpu_streams_by_lbl.get(w_lbl)
-            if stream is not None:
-                with torch.cuda.stream(stream):
-                    out = self.analyze_turn(
-                        replay,
-                        turn_number=item.turn_number,
-                        min_prior=0.0,
-                        num_mc=num_mc,
-                        enable_two_ply=enable_two_ply,
-                        log_cb=on_log,
-                        cancel_event=cancel_event,
-                        worker_label=w_lbl,
-                    )
-                    stream.synchronize()
-                    return out
-            return self.analyze_turn(
-                replay,
-                turn_number=item.turn_number,
-                min_prior=0.0,
-                num_mc=num_mc,
-                enable_two_ply=enable_two_ply,
-                log_cb=on_log,
-                cancel_event=cancel_event,
-                worker_label=w_lbl,
-            )
+            with use_regulation(active_reg):
+                stream = gpu_streams_by_lbl.get(w_lbl)
+                if stream is not None:
+                    with torch.cuda.stream(stream):
+                        out = self.analyze_turn(
+                            replay,
+                            turn_number=item.turn_number,
+                            min_prior=0.0,
+                            num_mc=num_mc,
+                            enable_two_ply=enable_two_ply,
+                            log_cb=on_log,
+                            cancel_event=cancel_event,
+                            worker_label=w_lbl,
+                        )
+                        stream.synchronize()
+                        return out
+                return self.analyze_turn(
+                    replay,
+                    turn_number=item.turn_number,
+                    min_prior=0.0,
+                    num_mc=num_mc,
+                    enable_two_ply=enable_two_ply,
+                    log_cb=on_log,
+                    cancel_event=cancel_event,
+                    worker_label=w_lbl,
+                )
 
         def _cpu_run(item: TurnWorkItem, worker_idx: int, w_lbl: str) -> Dict[str, Any]:
-            if mp_pool is not None:
-                fut = mp_pool.submit(
-                    _eval_bo3_turn_in_worker_process,
+            with use_regulation(active_reg):
+                if mp_pool is not None:
+                    fut = mp_pool.submit(
+                        _eval_bo3_turn_in_worker_process,
+                        replay,
+                        int(item.turn_number),
+                        int(num_mc),
+                        bool(enable_two_ply),
+                        w_lbl,
+                        active_reg,
+                    )
+                    out_res = fut.result()
+                    if on_log is not None:
+                        for lg in out_res.get("pipeline_logs") or ():
+                            on_log(lg)
+                    return out_res
+                cpu_eng = self._get_cpu_worker_engine(worker_idx)
+                return cpu_eng.analyze_turn(
                     replay,
-                    int(item.turn_number),
-                    int(num_mc),
-                    bool(enable_two_ply),
-                    w_lbl,
+                    turn_number=item.turn_number,
+                    min_prior=0.0,
+                    num_mc=num_mc,
+                    enable_two_ply=enable_two_ply,
+                    log_cb=on_log,
+                    cancel_event=cancel_event,
+                    worker_label=w_lbl,
                 )
-                out_res = fut.result()
-                if on_log is not None:
-                    for lg in out_res.get("pipeline_logs") or ():
-                        on_log(lg)
-                return out_res
-            cpu_eng = self._get_cpu_worker_engine(worker_idx)
-            return cpu_eng.analyze_turn(
-                replay,
-                turn_number=item.turn_number,
-                min_prior=0.0,
-                num_mc=num_mc,
-                enable_two_ply=enable_two_ply,
-                log_cb=on_log,
-                cancel_event=cancel_event,
-                worker_label=w_lbl,
-            )
 
         def _start_cb(item: TurnWorkItem, w_lbl: str) -> None:
             if on_worker_start is not None:

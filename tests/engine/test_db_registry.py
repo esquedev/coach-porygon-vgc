@@ -86,10 +86,11 @@ class TestDBRegistry(unittest.TestCase):
     def test_champions_reg_mc_ndjson_integrity_and_joins(self) -> None:
         """Verify zero corrupted NDJSON objects, zero nonstandard leaks, and 100% tournament species joins."""
         import json
+        from engine.db_registry import resolve_showdown_dir
         from engine.vgc_tensor_core.compiler import ShowdownTensorCompiler
         from engine.vgc_tensor_core.schema_and_tables import MoveIdx
 
-        showdown_dir = REPO_ROOT / "src" / "engine" / "data" / "showdown"
+        showdown_dir = resolve_showdown_dir("reg_mc")
         for fn in (
             "pokedex.jsonl",
             "moves.jsonl",

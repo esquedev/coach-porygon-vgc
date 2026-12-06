@@ -13,12 +13,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 from pathlib import Path
 import re
 import sys
 import time
 from typing import Optional, Sequence
 
+from engine.db_registry import use_regulation
 from engine.prep_tools import build_damage_matrix_html, build_speed_tiers_html
 
 
@@ -67,6 +69,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default="reports/prep_tools",
         help="Output directory for generated standalone Base64 HTML files",
     )
+    parser.add_argument(
+        "--regulation",
+        choices=("reg_md", "reg_mc"),
+        default=None,
+        help="Optional Champions regulation override (reg_md or reg_mc)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     team_path = Path(args.team)
@@ -80,39 +88,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    if args.kind in ("both", "speed_tiers"):
-        t0 = time.perf_counter()
-        html_str, payload = build_speed_tiers_html(
-            paste_text=paste_text,
-            team_name=team_name,
-            top_n=args.top_n,
-            lang=args.lang,
-        )
-        out_path = out_dir / f"speed_tiers_{slug}_top{args.top_n}_mobile.html"
-        out_path.write_text(html_str, encoding="utf-8")
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        print(
-            f"[OK] Speed Tiers   -> {out_path} "
-            f"({len(html_str.encode('utf-8')) / 1024:.1f} KB, Top {payload.top_n} / "
-            f"{payload.total_teams:,} teams, {dt_ms:.0f} ms)"
-        )
+    with contextlib.ExitStack() as stack:
+        if args.regulation:
+            stack.enter_context(use_regulation(args.regulation))
+        if args.kind in ("both", "speed_tiers"):
+            t0 = time.perf_counter()
+            html_str, payload = build_speed_tiers_html(
+                paste_text=paste_text,
+                team_name=team_name,
+                top_n=args.top_n,
+                lang=args.lang,
+            )
+            out_path = out_dir / f"speed_tiers_{slug}_top{args.top_n}_mobile.html"
+            out_path.write_text(html_str, encoding="utf-8")
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            print(
+                f"[OK] Speed Tiers   -> {out_path} "
+                f"({len(html_str.encode('utf-8')) / 1024:.1f} KB, Top {payload.top_n} / "
+                f"{payload.total_teams:,} teams, {dt_ms:.0f} ms)"
+            )
 
-    if args.kind in ("both", "damage_matrix"):
-        t0 = time.perf_counter()
-        html_str, payload = build_damage_matrix_html(
-            paste_text=paste_text,
-            team_name=team_name,
-            top_n=args.top_n,
-            lang=args.lang,
-        )
-        out_path = out_dir / f"damage_calcs_{slug}_top{args.top_n}_mobile.html"
-        out_path.write_text(html_str, encoding="utf-8")
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        print(
-            f"[OK] Damage Matrix -> {out_path} "
-            f"({len(html_str.encode('utf-8')) / 1024:.1f} KB, {payload.calc_count:,} exact Smogon calcs -> "
-            f"{payload.unique_roll_arrays:,} unique 16-roll arrays, {dt_ms:.0f} ms)"
-        )
+        if args.kind in ("both", "damage_matrix"):
+            t0 = time.perf_counter()
+            html_str, payload = build_damage_matrix_html(
+                paste_text=paste_text,
+                team_name=team_name,
+                top_n=args.top_n,
+                lang=args.lang,
+            )
+            out_path = out_dir / f"damage_calcs_{slug}_top{args.top_n}_mobile.html"
+            out_path.write_text(html_str, encoding="utf-8")
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            print(
+                f"[OK] Damage Matrix -> {out_path} "
+                f"({len(html_str.encode('utf-8')) / 1024:.1f} KB, {payload.calc_count:,} exact Smogon calcs -> "
+                f"{payload.unique_roll_arrays:,} unique 16-roll arrays, {dt_ms:.0f} ms)"
+            )
 
     return 0
 

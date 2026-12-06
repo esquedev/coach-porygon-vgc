@@ -885,5 +885,8 @@ def test_reg_md_dossier_v0_3_0_depth_and_mc_isolation() -> None:
     species_keys = {k.lower() for k in species_map.keys()}
     for rel_path in species_map.values():
         assert "Reg_M-D_rumored" not in str(rel_path), f"Rumored M-D sprite leaked into slug_map: {rel_path}"
-    for rumored_only in ("amoonguss", "flamigo", "porygon-z", "latios-mega", "terrakion"):
-        assert rumored_only not in species_keys, f"Rumored M-D species '{rumored_only}' leaked into slug_map.json!"
+    for rumored_only in ("amoonguss", "carbink", "crobat", "dachsbun", "delibird", "marowak", "marowak-alola", "sawk", "throh"):
+        assert rumored_only not in species_keys, f"Unconfirmed rumored M-D species '{rumored_only}' leaked into slug_map.json!"
+    for confirmed_md in ("flamigo", "porygon-z", "latios-mega", "terrakion"):
+        assert confirmed_md in species_keys, f"Confirmed Reg M-D species '{confirmed_md}' missing from slug_map.json!"
+        assert str(species_map[confirmed_md]).startswith("assets/sprites/Reg_M-D/")

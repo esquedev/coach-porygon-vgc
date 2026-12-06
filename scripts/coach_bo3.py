@@ -27,6 +27,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import contextlib
 from pathlib import Path
 import sys
 import tempfile
@@ -42,6 +43,7 @@ from apps.replay_coach.gpu_coach_engine import GPUReplayCoachEngine, compute_mat
 from apps.replay_coach.ots_db import OTSRosterDatabase, _canon_species
 from apps.replay_coach.protocol_parser import ParsedReplay, parse_showdown_replay
 from apps.replay_coach.server import ReplayCoachAppState
+from engine.db_registry import use_regulation
 from engine.inference.set_inferencer import (
     MissingOTSError,
     OpponentSetInferencer,
@@ -68,9 +70,14 @@ def _auto_detect_pov(
 
 def _format_sp_bounds_gfm(report: SeriesSPInferenceReport) -> str:
     """Render inferred opponent 66-SP clamped bounds as a native GFM Markdown table."""
+    mode_lbl = (
+        "Closed-Sheet (Replay Clues + DuckDB Meta Priors)"
+        if getattr(report, "closed_sheet_inferred", False)
+        else "OTS 66-SP"
+    )
     lines: List[str] = [
         f"## Inferred Opponent 66-SP Sheet — `{report.trainer_2_name}` "
-        f"({report.games_pooled} game(s) · {report.total_smogon_calcs} Smogon Champions calcs · {report.elapsed_ms:.0f}ms)",
+        f"({mode_lbl} · {report.games_pooled} game(s) · {report.total_smogon_calcs} Smogon Champions calcs · {report.elapsed_ms:.0f}ms)",
         "",
         "| Pokémon | Nature & Item | HP | Atk | Def | SpA | SpD | Spe | Key Evidence |",
         "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
@@ -219,6 +226,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Only run the OTS 66-SP constraint solver and skip Tensor Core turn simulation",
     )
+    parser.add_argument(
+        "--regulation",
+        choices=("reg_md", "reg_mc"),
+        default=None,
+        help="Optional Champions regulation override (reg_md or reg_mc)",
+    )
     return parser
 
 
@@ -226,6 +239,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """Execute the headless Bo1/Bo3 OTS 66-SP solver and Tensor Core match audit."""
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    with contextlib.ExitStack() as stack:
+        if args.regulation:
+            stack.enter_context(use_regulation(args.regulation))
+        return _run_coach_bo3(args)
+
+
+def _run_coach_bo3(args: argparse.Namespace) -> int:
+    """Internal runner executing inside the active regulation context."""
 
     team_path = Path(args.team)
     if not team_path.is_file():
@@ -279,6 +300,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             replays=prelim_replays,
             trainer_1_name=prelim_replays[0].trainer_1_name,
             trainer_2_name=prelim_replays[0].trainer_2_name,
+            allow_closed_sheet=True,
         )
     except MissingOTSError as exc:
         print(f"ERROR [MISSING OTS]: {exc}", file=sys.stderr)

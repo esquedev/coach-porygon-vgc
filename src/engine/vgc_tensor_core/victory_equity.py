@@ -337,6 +337,10 @@ def _compute_directional_threat_matrix_torch(
     exp_hits = torch.clamp(m_att[..., MoveIdx.EXPECTED_HITS], min=1.0)
     bp_eff = bp_eff * exp_hits
     bp_eff = torch.where((att_ab == float(AbilityID.TECHNICIAN)) & (bp <= 60.0), bp_eff * 1.5, bp_eff)
+    is_att_psn_tox = (
+        (p_att[..., MonIdx.STATUS_POISON] > 0.5) | (p_att[..., MonIdx.STATUS_TOXIC] > 0.5)
+    ).unsqueeze(-1)
+    bp_eff = torch.where(is_phys & (att_ab == float(AbilityID.TOXIC_BOOST)) & is_att_psn_tox, bp_eff * 2.0, bp_eff)
     bp_eff = torch.where((att_ab == float(AbilityID.TOUGH_CLAWS)) & is_contact, bp_eff * 1.3, bp_eff)
     bp_eff = torch.where((att_ab == float(AbilityID.SHARPNESS)) & is_slicing, bp_eff * 1.5, bp_eff)
     bp_eff = torch.where((att_ab == float(AbilityID.IRON_FIST)) & is_punch, bp_eff * 1.2, bp_eff)
@@ -425,7 +429,7 @@ def _compute_directional_threat_matrix_torch(
     # Elemental / Sound / Bullet / Priority Ability Immunities
     immune_mask = (
         ((m_type_pair == TYPE_TO_IDX["fire"]) & (def_ab == float(AbilityID.FLASH_FIRE)))
-        | ((m_type_pair == TYPE_TO_IDX["water"]) & ((def_ab == float(AbilityID.WATER_ABSORB)) | (def_ab == float(AbilityID.DRY_SKIN))))
+        | ((m_type_pair == TYPE_TO_IDX["water"]) & ((def_ab == float(AbilityID.WATER_ABSORB)) | (def_ab == float(AbilityID.DRY_SKIN)) | (def_ab == float(AbilityID.STORM_DRAIN))))
         | ((m_type_pair == TYPE_TO_IDX["electric"]) & ((def_ab == float(AbilityID.VOLT_ABSORB)) | (def_ab == float(AbilityID.MOTOR_DRIVE)) | (def_ab == float(AbilityID.LIGHTNING_ROD))))
         | ((m_type_pair == TYPE_TO_IDX["grass"]) & (def_ab == float(AbilityID.SAP_SIPPER)))
         | ((m_type_pair == TYPE_TO_IDX["ground"]) & (def_ab == float(AbilityID.EARTH_EATER)))
@@ -493,6 +497,32 @@ def _compute_directional_threat_matrix_torch(
     D = torch.clamp(def_stat_raw * _stage_mult(def_stage_eff), min=1.0)
     A = torch.where(is_phys_pair & (att_ab.unsqueeze(-1) == float(AbilityID.HUGE_POWER)), A * 2.0, A)
     A = torch.where((att_ab.unsqueeze(-1) == float(AbilityID.WATER_BUBBLE)) & (m_type_pair == TYPE_TO_IDX["water"]), A * 2.0, A)
+    A = torch.where((att_ab.unsqueeze(-1) == float(AbilityID.TRANSISTOR)) & (m_type_pair == TYPE_TO_IDX["electric"]), A * 1.3, A)
+    A = torch.where((att_ab.unsqueeze(-1) == float(AbilityID.DRAGONS_MAW)) & (m_type_pair == TYPE_TO_IDX["dragon"]), A * 1.5, A)
+    A = torch.where(
+        is_phys_pair
+        & (att_ab.unsqueeze(-1) == float(AbilityID.SLOW_START))
+        & (p_att[..., MonIdx.ACTIVE_TURNS].unsqueeze(-1).unsqueeze(-1) < 5.0),
+        A * 0.5,
+        A,
+    )
+    A = torch.where(
+        att_it_on.unsqueeze(-1)
+        & (
+            (is_phys_pair & (att_it.unsqueeze(-1) == float(ItemID.CHOICE_BAND)))
+            | ((~is_phys_pair) & (att_it.unsqueeze(-1) == float(ItemID.CHOICE_SPECS)))
+        ),
+        A * 1.5,
+        A,
+    )
+    D = torch.where(
+        (~is_phys_pair)
+        & (def_ovr != int(OverrideDefStat.TARGET_DEF))
+        & def_it_on
+        & (def_it_id == float(ItemID.ASSAULT_VEST)),
+        D * 1.5,
+        D,
+    )
     A = torch.where(
         ((def_ab == float(AbilityID.THICK_FAT)) & ((m_type_pair == TYPE_TO_IDX["fire"]) | (m_type_pair == TYPE_TO_IDX["ice"])))
         | ((def_ab == float(AbilityID.WATER_BUBBLE)) & (m_type_pair == TYPE_TO_IDX["fire"])),
@@ -649,7 +679,8 @@ def compute_victory_equity_torch(
     )
     unb_8 = P_eot[:, :, :, :, MonIdx.UNBURDEN_ACTIVE]
     qf_8 = ((abil_8 == float(AbilityID.QUICK_FEET)).float()) * torch.clamp(1.0 - P_eot[:, :, :, :, MonIdx.STATUS_HEALTHY], 0.0, 1.0)
-    s2_8 = torch.floor(s1_8 * (1.0 + w_spe_gate) * (1.0 + unb_8) * (1.0 + 0.5 * qf_8))
+    ss_8 = ((abil_8 == float(AbilityID.SLOW_START)).float()) * ((P_eot[:, :, :, :, MonIdx.ACTIVE_TURNS] < 5.0).float())
+    s2_8 = torch.floor(s1_8 * (1.0 + w_spe_gate) * (1.0 + unb_8) * (1.0 + 0.5 * qf_8) * (1.0 - 0.5 * ss_8))
     is_scarf_8 = ((P_eot[:, :, :, :, MonIdx.ITEM_ID] == float(ItemID.CHOICE_SCARF)).float()) * P_eot[:, :, :, :, MonIdx.ITEM_ACTIVE]
     is_iron_ball_8 = ((P_eot[:, :, :, :, MonIdx.ITEM_ID] == float(ItemID.IRON_BALL)).float()) * P_eot[:, :, :, :, MonIdx.ITEM_ACTIVE]
     s3_8 = torch.floor(s2_8 * (1.0 + 0.5 * is_scarf_8) * (1.0 - 0.5 * is_iron_ball_8))

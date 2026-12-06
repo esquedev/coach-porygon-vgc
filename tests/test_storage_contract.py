@@ -28,7 +28,7 @@ SAMPLE_T2 = (
 
 
 @pytest.fixture
- def user_db(tmp_path: Path):
+def user_db(tmp_path: Path):
     """Open an isolated persistent DuckDB file and close it after the test."""
     db = OTSRosterDatabase(db_path=tmp_path / "user-data.duckdb")
     try:

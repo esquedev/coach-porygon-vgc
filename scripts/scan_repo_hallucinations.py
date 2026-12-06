@@ -37,7 +37,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-REGULATION_MC_SPECIES_BLACKLIST: Tuple[str, ...] = (
+UNIVERSAL_NON_CHAMPIONS_BLACKLIST: Tuple[str, ...] = (
     "Ursaluna",
     "Bloodmoon",
     "Flutter Mane",
@@ -66,14 +66,11 @@ REGULATION_MC_SPECIES_BLACKLIST: Tuple[str, ...] = (
     "Gouging Fire",
     "Ogerpon",
     "Urshifu",
-    "Amoonguss",
     "Gastrodon",
     "Landorus",
     "Tornadus",
     "Thundurus",
     "Enamorus",
-    "Heatran",
-    "Cresselia",
     "Calyrex",
     "Miraidon",
     "Koraidon",
@@ -82,33 +79,38 @@ REGULATION_MC_SPECIES_BLACKLIST: Tuple[str, ...] = (
     "Zamazenta",
     "Kyogre",
     "Groudon",
-    "Tatsugiri",
-    "Dondozo",
     "Dudunsparce",
     "Oinkologne",
 )
+REGULATION_MC_SPECIES_BLACKLIST: Tuple[str, ...] = UNIVERSAL_NON_CHAMPIONS_BLACKLIST
 
-ILLEGAL_SV_ITEMS: Tuple[str, ...] = (
+UNIVERSAL_NON_CHAMPIONS_ITEMS: Tuple[str, ...] = (
     "Clear Amulet",
     "Covert Cloak",
     "Booster Energy",
-    "Assault Vest",
-    "Choice Band",
-    "Choice Specs",
     "Power Herb",
     "Safety Goggles",
     "Loaded Dice",
-    "Mirror Herb",
     "Eviolite",
-    "Weakness Policy",
     "Throat Spray",
-    "Flame Orb",
-    "Toxic Orb",
     "Black Sludge",
     "Punching Glove",
     "Ability Shield",
     "Heavy-Duty Boots",
 )
+
+REG_MC_ONLY_BANNED_ITEMS: Tuple[str, ...] = (
+    "Assault Vest",
+    "Choice Band",
+    "Choice Specs",
+    "Mirror Herb",
+    "Weakness Policy",
+    "Flame Orb",
+    "Toxic Orb",
+    "Adrenaline Orb",
+)
+
+ILLEGAL_SV_ITEMS: Tuple[str, ...] = UNIVERSAL_NON_CHAMPIONS_ITEMS + REG_MC_ONLY_BANNED_ITEMS
 
 BANNED_REG_MC_MOVES: Tuple[str, ...] = (
     "Surging Strikes",
@@ -184,9 +186,9 @@ def check_banned_species_hallucinations(root: Path = REPO_ROOT) -> List[str]:
             text = fpath.read_text(encoding="utf-8", errors="ignore")
             rel = fpath.relative_to(root).as_posix()
             for lineno, line in enumerate(text.splitlines(), start=1):
-                if "REGULATION_MC_SPECIES_BLACKLIST" in line or "ILLEGAL_FORMAT_SPECIES" in line:
+                if "UNIVERSAL_NON_CHAMPIONS_BLACKLIST" in line or "REGULATION_MC_SPECIES_BLACKLIST" in line or "ILLEGAL_FORMAT_SPECIES" in line:
                     continue
-                for banned in REGULATION_MC_SPECIES_BLACKLIST:
+                for banned in UNIVERSAL_NON_CHAMPIONS_BLACKLIST:
                     if re.search(rf"\b{re.escape(banned)}\b", line, re.IGNORECASE):
                         violations.append(f"[BANNED_SPECIES] {rel}:{lineno} -> '{banned}': {line.strip()[:100]}")
     return violations
@@ -218,7 +220,7 @@ def check_forbidden_p1_p2_identifiers(root: Path = REPO_ROOT) -> List[str]:
 
 
 def check_team_pastes_reg_mc_legality(root: Path = REPO_ROOT) -> List[str]:
-    """Verify active Showdown pastes in `data/teams/` have zero Tera Types and zero SV-only items."""
+    """Verify active Showdown pastes in `data/teams/` (Reg M-C) and `data/teams/reg_md/` (Reg M-D)."""
     violations: List[str] = []
     teams_dir = root / "data" / "teams"
     if not teams_dir.exists():
@@ -233,6 +235,34 @@ def check_team_pastes_reg_mc_legality(root: Path = REPO_ROOT) -> List[str]:
             for sv_item in ILLEGAL_SV_ITEMS:
                 if re.search(rf"@\s*{re.escape(sv_item)}\b", line, re.IGNORECASE):
                     violations.append(f"[ILLEGAL_SV_ITEM] {rel}:{lineno} -> '{sv_item}' is not legal in Reg M-C")
+
+    reg_md_dir = teams_dir / "reg_md"
+    if reg_md_dir.exists():
+        reg_md_files = sorted(reg_md_dir.glob("*.txt"))
+        if reg_md_files:
+            src_dir = str(root / "src")
+            if src_dir not in sys.path:
+                sys.path.insert(0, src_dir)
+            from engine.db_registry import use_regulation
+            from engine.parser import parse_showdown_paste
+
+            with use_regulation("reg_md") as reg_md:
+                legal_items = {str(r["name"]).lower() for r in reg_md.query("SELECT name FROM items;")}
+                for fpath in reg_md_files:
+                    rel = fpath.relative_to(root).as_posix()
+                    text = fpath.read_text(encoding="utf-8", errors="ignore")
+                    for lineno, line in enumerate(text.splitlines(), start=1):
+                        if re.search(r"^\s*Tera\s+Type\s*:", line, re.IGNORECASE):
+                            violations.append(f"[ILLEGAL_TERA] {rel}:{lineno} -> Terastallization forbidden in Reg M-D")
+                        for bad_it in UNIVERSAL_NON_CHAMPIONS_ITEMS:
+                            if re.search(rf"@\s*{re.escape(bad_it)}\b", line, re.IGNORECASE):
+                                violations.append(f"[ILLEGAL_CHAMPIONS_ITEM] {rel}:{lineno} -> '{bad_it}' not legal in Reg M-D")
+                    parsed = parse_showdown_paste(text)
+                    for mon in parsed.values():
+                        if reg_md.get_pokemon(mon.species) is None:
+                            violations.append(f"[ILLEGAL_REG_MD_SPECIES] {rel} -> '{mon.species}' not in Reg M-D pokedex")
+                        if mon.item and mon.item.strip().lower() not in legal_items:
+                            violations.append(f"[ILLEGAL_REG_MD_ITEM] {rel} -> '{mon.item}' not in Reg M-D items")
     return violations
 
 
@@ -366,8 +396,28 @@ def check_reg_mc_md_asset_isolation(root: Path = REPO_ROOT) -> List[str]:
                 violations.append(f"[ILLEGAL_MC_SPRITE] assets/sprites/Reg_M-C/{png.name} is not legal in Reg M-C")
 
     if md_dir.exists():
+        allowed_md = set(CONFIRMED_REG_MD_FILES)
+        md_pokedex = root / "src" / "engine" / "data" / "showdown" / "reg_md" / "pokedex.jsonl"
+        if md_pokedex.is_file():
+            for raw_line in md_pokedex.read_text(encoding="utf-8", errors="ignore").splitlines():
+                raw_line = raw_line.strip()
+                if not raw_line:
+                    continue
+                try:
+                    obj = json.loads(raw_line)
+                except Exception:
+                    continue
+                sp_id = str(obj.get("id") or "").strip().lower()
+                sp_name = re.sub(
+                    r"[^a-z0-9]+",
+                    "-",
+                    str(obj.get("name") or "").replace("\u2019", "").replace("'", "").replace(".", "").strip().lower(),
+                ).strip("-")
+                for cand_stem in (sp_id, sp_name):
+                    if cand_stem:
+                        allowed_md.add(f"{cand_stem}.png")
         actual_md = {p.name for p in md_dir.glob("*.png")}
-        extra_md = sorted(actual_md - CONFIRMED_REG_MD_FILES)
+        extra_md = sorted(actual_md - allowed_md)
         missing_md = sorted(CONFIRMED_REG_MD_FILES - actual_md)
         for f in extra_md:
             violations.append(f"[UNCONFIRMED_MD_SPRITE] assets/sprites/Reg_M-D/{f} belongs in Reg_M-D_rumored/")
@@ -388,6 +438,45 @@ def check_reg_mc_md_asset_isolation(root: Path = REPO_ROOT) -> List[str]:
     return violations
 
 
+def check_hybrid_superbatch_lock(root: Path = REPO_ROOT) -> List[str]:
+    """AST-verify that Lead Lab & Bo3 Coach Engine remain anchored to the unified super-batch primitives."""
+    violations: List[str] = []
+    targets = (
+        (
+            root / "src" / "engine" / "solver" / "lead_matchup_solver.py",
+            {"HybridPipelineConfig", "halve_superbatch_on_oom"},
+        ),
+        (
+            root / "apps" / "replay_coach" / "gpu_coach_engine.py",
+            {"HybridPipelineConfig", "HybridSuperbatchExecutor", "halve_superbatch_on_oom"},
+        ),
+    )
+    for fpath, required_syms in targets:
+        if not fpath.is_file():
+            violations.append(f"[HYBRID_SUPERBATCH_MISSING] {fpath.relative_to(root).as_posix()} missing")
+            continue
+        rel = fpath.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(fpath.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError as exc:
+            violations.append(f"[SYNTAX_ERROR] {rel}:{exc.lineno} -> {exc.msg}")
+            continue
+        imported_from_hybrid: set[str] = set()
+        referenced_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and "hybrid_scheduler" in node.module:
+                for alias in node.names:
+                    imported_from_hybrid.add(alias.name)
+            elif isinstance(node, ast.Name):
+                referenced_names.add(node.id)
+        for sym in sorted(required_syms):
+            if sym not in imported_from_hybrid or sym not in referenced_names:
+                violations.append(
+                    f"[HYBRID_SUPERBATCH_REGRESSION] {rel} must import and use '{sym}' from engine.solver.hybrid_scheduler"
+                )
+    return violations
+
+
 def run_all_guards(root: Path = REPO_ROOT) -> Dict[str, List[str]]:
     """Run every repository anti-hallucination and integrity guardrail and return grouped violations."""
     return {
@@ -398,6 +487,7 @@ def run_all_guards(root: Path = REPO_ROOT) -> Dict[str, List[str]]:
         "domain_isolation": check_domain_core_isolation(root),
         "studio_js_syntax": check_studio_js_syntax(root),
         "reg_mc_md_asset_isolation": check_reg_mc_md_asset_isolation(root),
+        "hybrid_superbatch_lock": check_hybrid_superbatch_lock(root),
     }
 
 

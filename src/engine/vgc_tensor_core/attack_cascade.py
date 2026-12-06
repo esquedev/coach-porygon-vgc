@@ -244,8 +244,9 @@ def _check_sitrus_berry_and_unburden_torch(
     P_mc: "torch.Tensor",
     slot_idx: "torch.Tensor",
     blocked_mask: Optional["torch.Tensor"] = None,
+    cud_chew_buf: Optional["torch.Tensor"] = None,
 ) -> None:
-    """Trigger Sitrus Berry (+25% max HP when 0 < HP <= 50% max HP) and Unburden on `slot_idx`."""
+    """Trigger Sitrus Berry (+25% max HP when 0 < HP <= 50% max HP), Cud Chew, and Unburden on `slot_idx`."""
     hp_cur = torch.gather(P_mc[:, :, :, :, MonIdx.HP_CUR], 3, slot_idx.unsqueeze(-1)).squeeze(-1)
     hp_max = torch.gather(P_mc[:, :, :, :, MonIdx.HP_MAX], 3, slot_idx.unsqueeze(-1)).squeeze(-1)
     item_act = torch.gather(P_mc[:, :, :, :, MonIdx.ITEM_ACTIVE], 3, slot_idx.unsqueeze(-1)).squeeze(-1) > 0.5
@@ -279,6 +280,53 @@ def _check_sitrus_berry_and_unburden_torch(
             slot_idx.unsqueeze(-1),
             torch.where(is_unb, torch.ones_like(cur_unb), cur_unb).unsqueeze(-1),
         )
+    if cud_chew_buf is not None:
+        is_cc = sitrus_fires & (abil_id == float(AbilityID.CUD_CHEW))
+        if torch.any(is_cc):
+            cur_cc = torch.gather(cud_chew_buf, 3, slot_idx.unsqueeze(-1)).squeeze(-1)
+            cud_chew_buf.scatter_(
+                3,
+                slot_idx.unsqueeze(-1),
+                torch.where(is_cc, torch.ones_like(cur_cc), cur_cc).unsqueeze(-1),
+            )
+
+
+def _check_mirror_herb_and_unburden_torch(
+    P_mc: "torch.Tensor",
+    active_slot_lut: "torch.Tensor",
+    pre_step_boosts: "torch.Tensor",
+) -> None:
+    """Trigger Mirror Herb on active holders whenever an opposing active Pokémon gains positive stat stages."""
+    post_boosts = P_mc[:, :, :, active_slot_lut, MonIdx.BOOST_START:MonIdx.BOOST_START + 5]
+    delta_pos = torch.clamp(post_boosts - pre_step_boosts, min=0.0)
+    if not torch.any(delta_pos > 0.0):
+        return
+    opp_gain_t1 = delta_pos[:, :, :, 2, :] + delta_pos[:, :, :, 3, :]
+    opp_gain_t2 = delta_pos[:, :, :, 0, :] + delta_pos[:, :, :, 1, :]
+    for slot_pos, opp_gain in ((0, opp_gain_t1), (1, opp_gain_t1), (4, opp_gain_t2), (5, opp_gain_t2)):
+        any_gain = torch.any(opp_gain > 0.0, dim=-1)
+        if not torch.any(any_gain):
+            continue
+        hp_cur = P_mc[:, :, :, slot_pos, MonIdx.HP_CUR]
+        item_act = P_mc[:, :, :, slot_pos, MonIdx.ITEM_ACTIVE] > 0.5
+        item_id = P_mc[:, :, :, slot_pos, MonIdx.ITEM_ID]
+        mh_fires = any_gain & (hp_cur > 0.0) & item_act & (item_id == float(ItemID.MIRROR_HERB))
+        if not torch.any(mh_fires):
+            continue
+        cur_b = P_mc[:, :, :, slot_pos, MonIdx.BOOST_START:MonIdx.BOOST_START + 5]
+        P_mc[:, :, :, slot_pos, MonIdx.BOOST_START:MonIdx.BOOST_START + 5] = torch.clamp(
+            cur_b + torch.where(mh_fires.unsqueeze(-1), opp_gain, torch.zeros_like(opp_gain)),
+            min=-6.0,
+            max=6.0,
+        )
+        P_mc[:, :, :, slot_pos, MonIdx.ITEM_ACTIVE] = torch.where(
+            mh_fires, torch.zeros_like(hp_cur), P_mc[:, :, :, slot_pos, MonIdx.ITEM_ACTIVE]
+        )
+        is_unb = mh_fires & (P_mc[:, :, :, slot_pos, MonIdx.ABILITY_ID] == float(AbilityID.UNBURDEN))
+        if torch.any(is_unb):
+            P_mc[:, :, :, slot_pos, MonIdx.UNBURDEN_ACTIVE] = torch.where(
+                is_unb, torch.ones_like(hp_cur), P_mc[:, :, :, slot_pos, MonIdx.UNBURDEN_ACTIVE]
+            )
 
 
 def _check_lum_berry_and_unburden_torch(
@@ -521,6 +569,18 @@ class _RosterFeatureFlags:
     has_water_bubble: bool
     has_limber: bool
     has_oblivious: bool
+    has_storm_drain: bool
+    has_water_compaction: bool
+    has_weakness_policy: bool
+    has_water_veil: bool
+    has_slow_start: bool
+    has_supreme_overlord: bool
+    has_weak_armor: bool
+    has_heatproof: bool
+    has_reckless: bool
+    has_magic_guard: bool
+    has_cud_chew: bool
+    has_mirror_herb: bool
 
 
 def _build_roster_feature_flags(P: "torch.Tensor") -> _RosterFeatureFlags:
@@ -551,7 +611,9 @@ def _build_roster_feature_flags(P: "torch.Tensor") -> _RosterFeatureFlags:
         has_resist_berry=bool(it_set & resist_berry_ids),
         has_focus_sash=int(ItemID.FOCUS_SASH) in it_set,
         has_life_orb=int(ItemID.LIFE_ORB) in it_set,
-        has_choice_item=int(ItemID.CHOICE_SCARF) in it_set,
+        has_choice_item=bool(
+            it_set & {int(ItemID.CHOICE_SCARF), int(ItemID.CHOICE_BAND), int(ItemID.CHOICE_SPECS)}
+        ),
         has_stamina=int(AbilityID.STAMINA) in ab_set,
         has_contact_punish=(
             int(AbilityID.ROUGH_SKIN) in ab_set
@@ -583,6 +645,18 @@ def _build_roster_feature_flags(P: "torch.Tensor") -> _RosterFeatureFlags:
         has_water_bubble=int(AbilityID.WATER_BUBBLE) in ab_set,
         has_limber=int(AbilityID.LIMBER) in ab_set,
         has_oblivious=int(AbilityID.OBLIVIOUS) in ab_set,
+        has_storm_drain=int(AbilityID.STORM_DRAIN) in ab_set,
+        has_water_compaction=int(AbilityID.WATER_COMPACTION) in ab_set,
+        has_weakness_policy=int(ItemID.WEAKNESS_POLICY) in it_set,
+        has_water_veil=int(AbilityID.WATER_VEIL) in ab_set,
+        has_slow_start=int(AbilityID.SLOW_START) in ab_set,
+        has_supreme_overlord=int(AbilityID.SUPREME_OVERLORD) in ab_set,
+        has_weak_armor=int(AbilityID.WEAK_ARMOR) in ab_set,
+        has_heatproof=int(AbilityID.HEATPROOF) in ab_set,
+        has_reckless=int(AbilityID.RECKLESS) in ab_set,
+        has_magic_guard=int(AbilityID.MAGIC_GUARD) in ab_set,
+        has_cud_chew=int(AbilityID.CUD_CHEW) in ab_set,
+        has_mirror_herb=int(ItemID.MIRROR_HERB) in it_set,
     )
 
 
@@ -680,6 +754,11 @@ def _execute_attack_cascade_torch(
     started_recharging = P_mc[:, :, :, :, MonIdx.MUST_RECHARGE] > 0.5
 
     for step_idx in range(4):
+        pre_step_boosts = (
+            P_mc[:, :, :, active_slot_lut, MonIdx.BOOST_START:MonIdx.BOOST_START + 5].clone()
+            if flags.has_mirror_herb
+            else None
+        )
         if step_idx == 0:
             actor_act_idx = exec_order_k[:, :, :, 0].long()  # [B1, B2, K] in {0, 1, 2, 3}
         else:
@@ -715,9 +794,16 @@ def _execute_attack_cascade_torch(
         actor_hp = p_actor[:, :, :, MonIdx.HP_CUR]
         actor_flinched = p_actor[:, :, :, MonIdx.FLINCHED] > 0.5
         actor_recharging = p_actor[:, :, :, MonIdx.MUST_RECHARGE] > 0.5
+        actor_commanding = p_actor[:, :, :, MonIdx.COMMANDING_FLAG] > 0.5
         # Snapshot previous-turn failure (for Stomping Tantrum / Temper Flare 2.0x BP) BEFORE resetting for this turn
         actor_prev_failed = p_actor[:, :, :, MonIdx.LAST_MOVE_FAILED] > 0.5
-        actor_attempted = (actor_hp > 0.0) & (~switched) & (~is_switch_choice) & (~actor_recharging)
+        actor_attempted = (
+            (actor_hp > 0.0)
+            & (~switched)
+            & (~is_switch_choice)
+            & (~actor_recharging)
+            & (~actor_commanding)
+        )
         # Optimistically mark LAST_MOVE_FAILED = 1.0 for every attempting actor; cleared to 0.0 as soon as action succeeds!
         if torch.any(actor_attempted):
             cur_lmf = p_actor[:, :, :, MonIdx.LAST_MOVE_FAILED]
@@ -1021,7 +1107,11 @@ def _execute_attack_cascade_torch(
         act_item = p_actor[:, :, :, MonIdx.ITEM_ID]
         act_item_active = p_actor[:, :, :, MonIdx.ITEM_ACTIVE] > 0.5
         if flags.has_choice_item:
-            is_choice_item = act_item_active & (act_item == float(ItemID.CHOICE_SCARF))
+            is_choice_item = act_item_active & (
+                (act_item == float(ItemID.CHOICE_SCARF))
+                | (act_item == float(ItemID.CHOICE_BAND))
+                | (act_item == float(ItemID.CHOICE_SPECS))
+            )
             if torch.any(is_choice_item & can_act):
                 P_mc[:, :, :, :, MonIdx.CHOICE_LOCKED_MOVE].scatter_(
                     3,
@@ -1383,12 +1473,36 @@ def _execute_attack_cascade_torch(
                         single_tgt = torch.where(lr_pulls, cand_s, single_tgt)
                         is_st_elec = is_st_elec & (~lr_pulls)
 
-        # KO Target Redirection XOR: if declared single foe fainted earlier in the turn, redirect to surviving partner
+        # Storm Drain redirection for single-target Water moves (when not already redirected by Follow Me; bypassed by Stalwart)
+        if flags.has_storm_drain:
+            is_st_water = (
+                can_act
+                & (~is_spread)
+                & (~is_stalwart)
+                & (target_type_code == int(TargetType.SINGLE_FOE))
+                & (move_type_idx == TYPE_TO_IDX["water"])
+                & (~(has_opp_redir & redir_alive))
+            )
+            if torch.any(is_st_water):
+                for cand_s in (opp_slot_a, opp_slot_b, partner_slot):
+                    c_hp = torch.gather(P_mc[:, :, :, :, MonIdx.HP_CUR], 3, cand_s.unsqueeze(-1)).squeeze(-1)
+                    c_ab = torch.gather(P_mc[:, :, :, :, MonIdx.ABILITY_ID], 3, cand_s.unsqueeze(-1)).squeeze(-1)
+                    sd_pulls = is_st_water & (cand_s != actor_slot) & (c_hp > 0.0) & (c_ab == float(AbilityID.STORM_DRAIN))
+                    if torch.any(sd_pulls):
+                        redirection_notes.append("Storm Drain redirection")
+                        single_tgt = torch.where(sd_pulls, cand_s, single_tgt)
+                        is_st_water = is_st_water & (~sd_pulls)
+
+        # KO Target Redirection XOR + Commander Tatsugiri Redirection:
+        # If declared single foe fainted earlier in the turn or is commanding Dondozo, redirect to surviving partner
         single_tgt_alive = torch.gather(P_mc[:, :, :, :, MonIdx.HP_CUR], 3, single_tgt.unsqueeze(-1)).squeeze(-1) > 0.0
+        single_tgt_cmd = (
+            torch.gather(P_mc[:, :, :, :, MonIdx.COMMANDING_FLAG], 3, single_tgt.unsqueeze(-1)).squeeze(-1) > 0.5
+        )
         other_foe_alive = torch.gather(P_mc[:, :, :, :, MonIdx.HP_CUR], 3, other_foe.unsqueeze(-1)).squeeze(-1) > 0.0
-        is_ko_redir = (~single_tgt_alive) & (target_code != 2) & other_foe_alive & can_act
+        is_ko_redir = ((~single_tgt_alive) | single_tgt_cmd) & (target_code != 2) & other_foe_alive & can_act
         if torch.any(is_ko_redir):
-            redirection_notes.append("KO Target redirection XOR")
+            redirection_notes.append("KO / Commander Target redirection")
         single_tgt = torch.where(is_ko_redir, other_foe, single_tgt)
 
         # Build up to 3 target slots per step:
@@ -1481,7 +1595,8 @@ def _execute_attack_cascade_torch(
                 & (att_ab != float(AbilityID.NO_GUARD))
                 & (tgt_ab != float(AbilityID.NO_GUARD))
             )
-            is_guarded = tgt_prot | tgt_wg | tgt_qg | tgt_semi_inv
+            tgt_cmd = p_tgt[:, :, :, MonIdx.COMMANDING_FLAG] > 0.5
+            is_guarded = tgt_prot | tgt_wg | tgt_qg | tgt_semi_inv | tgt_cmd
 
             valid_target = pass_mask & tgt_alive & (~is_guarded)
             if not torch.any(valid_target):
@@ -1611,6 +1726,15 @@ def _execute_attack_cascade_torch(
                     3, tgt_slot.unsqueeze(-1), torch.clamp(cur_b + torch.where(is_lrod_absorb, torch.ones_like(cur_b), torch.zeros_like(cur_b)), -6.0, 6.0).unsqueeze(-1)
                 )
                 valid_target = valid_target & (~is_lrod_absorb)
+
+            if flags.has_storm_drain:
+                is_sdrain_absorb = valid_target & (move_type_idx == TYPE_TO_IDX["water"]) & (eff_tgt_ab == float(AbilityID.STORM_DRAIN))
+                if torch.any(is_sdrain_absorb):
+                    cur_b = torch.gather(P_mc[:, :, :, :, MonIdx.BOOST_SPA], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+                    P_mc[:, :, :, :, MonIdx.BOOST_SPA].scatter_(
+                        3, tgt_slot.unsqueeze(-1), torch.clamp(cur_b + torch.where(is_sdrain_absorb, torch.ones_like(cur_b), torch.zeros_like(cur_b)), -6.0, 6.0).unsqueeze(-1)
+                    )
+                    valid_target = valid_target & (~is_sdrain_absorb)
 
             is_sap_sipper = valid_target & (move_type_idx == TYPE_TO_IDX["grass"]) & (eff_tgt_ab == float(AbilityID.SAP_SIPPER))
             if torch.any(is_sap_sipper):
@@ -1786,6 +1910,7 @@ def _execute_attack_cascade_torch(
                     st_is_fire
                     | (eff_st_ab == float(AbilityID.THERMAL_EXCHANGE))
                     | (eff_st_ab == float(AbilityID.WATER_BUBBLE))
+                    | (eff_st_ab == float(AbilityID.WATER_VEIL))
                 )
                 para_immune = is_para_inflict & (
                     st_is_elec | (eff_st_ab == float(AbilityID.LIMBER))
@@ -2195,6 +2320,12 @@ def _execute_attack_cascade_torch(
                         A * 2.0,
                         A,
                     )
+                if flags.has_heatproof:
+                    A = torch.where(
+                        (eff_tgt_ab == float(AbilityID.HEATPROOF)) & (move_type_idx == TYPE_TO_IDX["fire"]),
+                        torch.floor(A * 0.5),
+                        A,
+                    )
 
                 # Ability & Item modifiers on A and D
                 A = torch.where(is_phys & (att_ab == float(AbilityID.HUGE_POWER)), A * 2.0, A)
@@ -2217,19 +2348,71 @@ def _execute_attack_cascade_torch(
                     | ((att_ab == float(AbilityID.SWARM)) & (move_type_idx == TYPE_TO_IDX["bug"]))
                 )
                 A = torch.where(pinch_boost, torch.floor(A * 1.5), A)
-                # Fire Mane (Pyroar-Mega: 1.5x Atk/SpA on Fire moves)
+                # Fire Mane (Pyroar-Mega: 1.5x Atk/SpA on Fire moves), Transistor (1.3x Electric), Dragon's Maw (1.5x Dragon)
                 A = torch.where(
                     (att_ab == float(AbilityID.FIRE_MANE)) & (move_type_idx == TYPE_TO_IDX["fire"]),
                     torch.floor(A * 1.5),
                     A,
                 )
+                A = torch.where(
+                    (att_ab == float(AbilityID.TRANSISTOR)) & (move_type_idx == TYPE_TO_IDX["electric"]),
+                    torch.floor(A * 5325.0 / 4096.0),
+                    A,
+                )
+                A = torch.where(
+                    (att_ab == float(AbilityID.DRAGONS_MAW)) & (move_type_idx == TYPE_TO_IDX["dragon"]),
+                    torch.floor(A * 1.5),
+                    A,
+                )
+                if flags.has_slow_start:
+                    A = torch.where(
+                        is_phys & (att_ab == float(AbilityID.SLOW_START)) & (p_actor[:, :, :, MonIdx.ACTIVE_TURNS] < 5.0),
+                        torch.floor(A * 0.5),
+                        A,
+                    )
+                if flags.has_choice_item:
+                    A = torch.where(
+                        act_item_active & is_phys & (act_item == float(ItemID.CHOICE_BAND)),
+                        torch.floor(A * 1.5),
+                        A,
+                    )
+                    A = torch.where(
+                        act_item_active & (~is_phys) & (act_item == float(ItemID.CHOICE_SPECS)),
+                        torch.floor(A * 1.5),
+                        A,
+                    )
 
-                # Base Level 50 Damage (Technician 1.5x, Sheer Force 1.3x, Tough Claws 1.3x, Sharpness 1.5x,
-                # Iron Fist 1.2x, Mega Launcher 1.5x, Strong Jaw 1.5x, Fairy Aura 1.33x)
+                cur_t_item_act_pre = torch.gather(P_mc[:, :, :, :, MonIdx.ITEM_ACTIVE], 3, tgt_slot.unsqueeze(-1)).squeeze(-1) > 0.5
+                cur_t_item_pre = torch.gather(P_mc[:, :, :, :, MonIdx.ITEM_ID], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+                D = torch.where(
+                    (~uses_def_stat) & cur_t_item_act_pre & (cur_t_item_pre == float(ItemID.ASSAULT_VEST)),
+                    torch.floor(D * 1.5),
+                    D,
+                )
+
+                # Base Level 50 Damage (Technician 1.5x, Toxic Boost 2.0x Champions, Sheer Force 1.3x,
+                # Tough Claws 1.3x, Sharpness 1.5x, Iron Fist 1.2x, Mega Launcher 1.5x, Strong Jaw 1.5x, Fairy Aura 1.33x)
                 bp_eff = torch.where(
                     (att_ab == float(AbilityID.TECHNICIAN)) & (base_power <= 60.0),
                     torch.floor(base_power * 1.5),
                     base_power,
+                )
+                is_psn_or_tox = (p_actor[:, :, :, MonIdx.STATUS_POISON] > 0.5) | (p_actor[:, :, :, MonIdx.STATUS_TOXIC] > 0.5)
+                bp_eff = torch.where(
+                    is_phys & (att_ab == float(AbilityID.TOXIC_BOOST)) & is_psn_or_tox,
+                    bp_eff * 2.0,
+                    bp_eff,
+                )
+                # Eruption / Water Spout / Dragon Energy HP-scaled BP
+                bp_eff = torch.where(
+                    field_op == int(FieldOpID.HP_SCALED_POWER),
+                    torch.clamp(
+                        torch.floor(
+                            bp_eff * cur_a_hp_hit / torch.clamp(p_actor[:, :, :, MonIdx.HP_MAX], min=1.0)
+                        ),
+                        min=1.0,
+                    ),
+                    bp_eff,
                 )
                 bp_eff = torch.where(sheer_force_active, torch.floor(bp_eff * 5325.0 / 4096.0), bp_eff)
                 bp_eff = torch.where(
@@ -2274,6 +2457,27 @@ def _execute_attack_cascade_torch(
                     torch.floor(bp_eff * 5448.0 / 4096.0),
                     bp_eff,
                 )
+                if flags.has_reckless:
+                    bp_eff = torch.where(
+                        (att_ab == float(AbilityID.RECKLESS)) & (recoil_pct > 0.0),
+                        torch.floor(bp_eff * 4915.0 / 4096.0),
+                        bp_eff,
+                    )
+                if flags.has_supreme_overlord:
+                    t1_fainted = torch.sum(
+                        (P_mc[:, :, :, 0:4, MonIdx.HP_MAX] > 0.0) & (P_mc[:, :, :, 0:4, MonIdx.HP_CUR] <= 0.0),
+                        dim=-1,
+                    ).float()
+                    t2_fainted = torch.sum(
+                        (P_mc[:, :, :, 4:8, MonIdx.HP_MAX] > 0.0) & (P_mc[:, :, :, 4:8, MonIdx.HP_CUR] <= 0.0),
+                        dim=-1,
+                    ).float()
+                    so_allies = torch.clamp(torch.where(actor_slot < 4, t1_fainted, t2_fainted), min=0.0, max=5.0)
+                    bp_eff = torch.where(
+                        (att_ab == float(AbilityID.SUPREME_OVERLORD)) & (so_allies > 0.0),
+                        torch.floor(bp_eff * (4096.0 + 410.0 * so_allies) / 4096.0),
+                        bp_eff,
+                    )
                 # Sand Force (1.3x BP on Rock, Ground, and Steel moves during active Sandstorm)
                 is_sand_force_move = (
                     (att_ab == float(AbilityID.SAND_FORCE))
@@ -2286,8 +2490,6 @@ def _execute_attack_cascade_torch(
                 )
                 bp_eff = torch.where(is_sand_force_move, torch.floor(bp_eff * 5325.0 / 4096.0), bp_eff)
                 # Knock Off 1.5x BP boost vs removable held item (Mega Stones are unremovable in Champions!)
-                cur_t_item_act_pre = torch.gather(P_mc[:, :, :, :, MonIdx.ITEM_ACTIVE], 3, tgt_slot.unsqueeze(-1)).squeeze(-1) > 0.5
-                cur_t_item_pre = torch.gather(P_mc[:, :, :, :, MonIdx.ITEM_ID], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
                 knock_off_removable = (
                     (field_op == int(FieldOpID.KNOCK_OFF))
                     & cur_t_item_act_pre
@@ -2514,8 +2716,9 @@ def _execute_attack_cascade_torch(
                     if torch.any(contact_hit):
                         cur_a_hp_c = torch.gather(P_mc[:, :, :, :, MonIdx.HP_CUR], 3, actor_slot.unsqueeze(-1)).squeeze(-1)
                         max_a_hp_c = torch.gather(P_mc[:, :, :, :, MonIdx.HP_MAX], 3, actor_slot.unsqueeze(-1)).squeeze(-1)
-                        rs_hit = contact_hit & (tgt_ab == float(AbilityID.ROUGH_SKIN))
-                        rh_hit = contact_hit & cur_t_item_act & (cur_t_item == float(ItemID.ROCKY_HELMET))
+                        not_mg = att_ab != float(AbilityID.MAGIC_GUARD)
+                        rs_hit = contact_hit & not_mg & (tgt_ab == float(AbilityID.ROUGH_SKIN))
+                        rh_hit = contact_hit & not_mg & cur_t_item_act & (cur_t_item == float(ItemID.ROCKY_HELMET))
                         rs_dmg = torch.where(rs_hit, torch.clamp(torch.floor(max_a_hp_c / 8.0), min=1.0), torch.zeros_like(cur_a_hp_c))
                         rh_dmg = torch.where(rh_hit, torch.clamp(torch.floor(max_a_hp_c / 6.0), min=1.0), torch.zeros_like(cur_a_hp_c))
                         if torch.any(rs_hit | rh_hit):
@@ -2532,6 +2735,7 @@ def _execute_attack_cascade_torch(
                             & (~(att_has_t2 & (att_t2 == TYPE_TO_IDX["fire"])))
                             & (att_ab != float(AbilityID.THERMAL_EXCHANGE))
                             & (att_ab != float(AbilityID.WATER_BUBBLE))
+                            & (att_ab != float(AbilityID.WATER_VEIL))
                             & (~((att_ab == float(AbilityID.LEAF_GUARD)) & (w_idx == W_SUN)))
                         )
                         if torch.any(fb_cand):
@@ -2607,10 +2811,40 @@ def _execute_attack_cascade_torch(
                         )
                         raw_def_stage = torch.gather(P_mc[:, :, :, :, MonIdx.BOOST_DEF], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
 
-                # Sitrus Berry check on target after hit (suppressed by Unnerve)
+                # Sitrus Berry check on target after hit (suppressed by Unnerve; sets Cud Chew pending if holder has Cud Chew)
                 if flags.has_sitrus_berry:
                     tgt_unv_hit = _is_side_unnerved_torch(P_mc, tgt_slot) if flags.has_unnerve else None
-                    _check_sitrus_berry_and_unburden_torch(P_mc, tgt_slot, blocked_mask=tgt_unv_hit)
+                    _check_sitrus_berry_and_unburden_torch(
+                        P_mc,
+                        tgt_slot,
+                        blocked_mask=tgt_unv_hit,
+                        cud_chew_buf=_get_ev("cud_chew_pending") if flags.has_cud_chew else None,
+                    )
+
+                # Weak Armor (-1 Def, +2 Spe on surviving physical damaging hit)
+                if flags.has_weak_armor:
+                    is_wa_hit = (
+                        hit_active
+                        & (~disguise_busts)
+                        & (applied_dmg > 0.0)
+                        & is_phys
+                        & (tgt_ab == float(AbilityID.WEAK_ARMOR))
+                        & (new_t_hp > 0.0)
+                    )
+                    if torch.any(is_wa_hit):
+                        cur_wa_d = torch.gather(P_mc[:, :, :, :, MonIdx.BOOST_DEF], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+                        P_mc[:, :, :, :, MonIdx.BOOST_DEF].scatter_(
+                            3,
+                            tgt_slot.unsqueeze(-1),
+                            torch.clamp(cur_wa_d - torch.where(is_wa_hit, torch.ones_like(cur_wa_d), torch.zeros_like(cur_wa_d)), -6.0, 6.0).unsqueeze(-1),
+                        )
+                        cur_wa_s = torch.gather(P_mc[:, :, :, :, MonIdx.BOOST_SPE], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+                        P_mc[:, :, :, :, MonIdx.BOOST_SPE].scatter_(
+                            3,
+                            tgt_slot.unsqueeze(-1),
+                            torch.clamp(cur_wa_s + torch.where(is_wa_hit, torch.full_like(cur_wa_s, 2.0), torch.zeros_like(cur_wa_s)), -6.0, 6.0).unsqueeze(-1),
+                        )
+                        raw_def_stage = torch.gather(P_mc[:, :, :, :, MonIdx.BOOST_DEF], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
 
                 # Justified (+1 Atk per Dark-type damaging hit on surviving defender, foe or ally Beat Up)
                 if flags.has_justified:
@@ -2642,6 +2876,57 @@ def _execute_attack_cascade_torch(
                             3, tgt_slot.unsqueeze(-1), torch.clamp(cur_ta + torch.where(is_te_hit, torch.ones_like(cur_ta), torch.zeros_like(cur_ta)), -6.0, 6.0).unsqueeze(-1)
                         )
 
+                # Water Compaction (+2 Def when hit by a Water-type damaging move and survives)
+                if flags.has_water_compaction:
+                    is_wc_hit = (
+                        hit_active
+                        & (~disguise_busts)
+                        & (applied_dmg > 0.0)
+                        & (move_type_idx == TYPE_TO_IDX["water"])
+                        & (tgt_ab == float(AbilityID.WATER_COMPACTION))
+                        & (new_t_hp > 0.0)
+                    )
+                    if torch.any(is_wc_hit):
+                        cur_wd = torch.gather(P_mc[:, :, :, :, MonIdx.BOOST_DEF], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+                        P_mc[:, :, :, :, MonIdx.BOOST_DEF].scatter_(
+                            3,
+                            tgt_slot.unsqueeze(-1),
+                            torch.clamp(cur_wd + torch.where(is_wc_hit, torch.full_like(cur_wd, 2.0), torch.zeros_like(cur_wd)), -6.0, 6.0).unsqueeze(-1),
+                        )
+                        raw_def_stage = torch.gather(P_mc[:, :, :, :, MonIdx.BOOST_DEF], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+
+                # Weakness Policy (+2 Atk, +2 SpA when hit by a super-effective move and survives; consumes item + Unburden)
+                if flags.has_weakness_policy:
+                    is_wp_hit = (
+                        hit_active
+                        & (~disguise_busts)
+                        & (applied_dmg > 0.0)
+                        & (type_eff > 1.0)
+                        & cur_t_item_act
+                        & (cur_t_item == float(ItemID.WEAKNESS_POLICY))
+                        & (new_t_hp > 0.0)
+                    )
+                    if torch.any(is_wp_hit):
+                        for wp_col in (MonIdx.BOOST_ATK, MonIdx.BOOST_SPA):
+                            cur_wp = torch.gather(P_mc[:, :, :, :, wp_col], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+                            P_mc[:, :, :, :, wp_col].scatter_(
+                                3,
+                                tgt_slot.unsqueeze(-1),
+                                torch.clamp(cur_wp + torch.where(is_wp_hit, torch.full_like(cur_wp, 2.0), torch.zeros_like(cur_wp)), -6.0, 6.0).unsqueeze(-1),
+                            )
+                        P_mc[:, :, :, :, MonIdx.ITEM_ACTIVE].scatter_(
+                            3,
+                            tgt_slot.unsqueeze(-1),
+                            torch.where(is_wp_hit, torch.zeros_like(cur_t_hp), cur_t_item_act.float()).unsqueeze(-1),
+                        )
+                        cur_t_item_act = cur_t_item_act & (~is_wp_hit)
+                        is_wp_unb = is_wp_hit & (tgt_ab == float(AbilityID.UNBURDEN))
+                        if torch.any(is_wp_unb):
+                            cur_unb = torch.gather(P_mc[:, :, :, :, MonIdx.UNBURDEN_ACTIVE], 3, tgt_slot.unsqueeze(-1)).squeeze(-1)
+                            P_mc[:, :, :, :, MonIdx.UNBURDEN_ACTIVE].scatter_(
+                                3, tgt_slot.unsqueeze(-1), torch.where(is_wp_unb, torch.ones_like(cur_unb), cur_unb).unsqueeze(-1)
+                            )
+
                 # Berserk (+1 SpA when a hit knocks defender from >50% HP down to <=50% HP while surviving)
                 if flags.has_berserk:
                     half_t_hp = torch.floor(max_t_hp * 0.50)
@@ -2670,6 +2955,7 @@ def _execute_attack_cascade_torch(
                         & (att_t1 != TYPE_TO_IDX["fire"])
                         & (~(att_has_t2 & (att_t2 == TYPE_TO_IDX["fire"])))
                         & (att_ab != float(AbilityID.THERMAL_EXCHANGE))
+                        & (att_ab != float(AbilityID.WATER_VEIL))
                         & (~((att_ab == float(AbilityID.LEAF_GUARD)) & (w_idx == W_SUN)))
                     )
                     if torch.any(ss_burns):
@@ -2727,9 +3013,10 @@ def _execute_attack_cascade_torch(
             cur_a_hp = torch.gather(P_mc[:, :, :, :, MonIdx.HP_CUR], 3, actor_slot.unsqueeze(-1)).squeeze(-1)
             max_a_hp = torch.gather(P_mc[:, :, :, :, MonIdx.HP_MAX], 3, actor_slot.unsqueeze(-1)).squeeze(-1)
 
-            # Recoil (Flare Blitz, Wood Hammer, Wave Crash; nullified by Rock Head except 50% max-HP Mind Blown/Steel Beam)
+            # Recoil (Flare Blitz, Wood Hammer, Wave Crash; nullified by Rock Head or Magic Guard except 50% max-HP Mind Blown/Steel Beam)
             rock_head_blocks = (att_ab == float(AbilityID.ROCK_HEAD)) & (torch.abs(recoil_pct - 0.50) > 0.01)
-            has_recoil = dmg_move_hits & (recoil_pct > 0.0) & (total_dmg_this_target > 0.0) & (~rock_head_blocks)
+            magic_guard_blocks = att_ab == float(AbilityID.MAGIC_GUARD)
+            has_recoil = dmg_move_hits & (recoil_pct > 0.0) & (total_dmg_this_target > 0.0) & (~rock_head_blocks) & (~magic_guard_blocks)
             if torch.any(has_recoil):
                 rec_dmg = torch.clamp(torch.floor(total_dmg_this_target * recoil_pct), min=1.0)
                 cur_a_hp = torch.clamp(cur_a_hp - torch.where(has_recoil, rec_dmg, torch.zeros_like(rec_dmg)), min=0.0)
@@ -2836,6 +3123,34 @@ def _execute_attack_cascade_torch(
                     3, actor_slot.unsqueeze(-1), torch.where(is_gr_used, torch.ones_like(cur_gr_a), cur_gr_a).unsqueeze(-1)
                 )
 
+            # Order Up: boosts Dondozo's Atk (+1 Curly), Def (+1 Droopy), or Spe (+1 Stretchy) when commanded
+            is_order_up_hit = (
+                dmg_move_hits
+                & (cur_a_hp > 0.0)
+                & (field_op == int(FieldOpID.ORDER_UP))
+                & (p_actor[:, :, :, MonIdx.COMMANDED_FORM] > 0.5)
+                & (p_actor[:, :, :, MonIdx.ABILITY_ID] != float(AbilityID.COMMANDER))
+            )
+            if torch.any(is_order_up_hit):
+                cmd_form_a = torch.round(p_actor[:, :, :, MonIdx.COMMANDED_FORM]).long()
+                ou_delta = torch.where(
+                    p_actor[:, :, :, MonIdx.ABILITY_ID] == float(AbilityID.CONTRARY),
+                    -1.0,
+                    1.0,
+                )
+                for form_code, b_col in (
+                    (1, MonIdx.BOOST_ATK),
+                    (2, MonIdx.BOOST_DEF),
+                    (3, MonIdx.BOOST_SPE),
+                ):
+                    form_hit = is_order_up_hit & (cmd_form_a == form_code)
+                    if torch.any(form_hit):
+                        cur_b = torch.gather(P_mc[:, :, :, :, b_col], 3, actor_slot.unsqueeze(-1)).squeeze(-1)
+                        new_b = torch.clamp(cur_b + ou_delta, min=-6.0, max=6.0)
+                        P_mc[:, :, :, :, b_col].scatter_(
+                            3, actor_slot.unsqueeze(-1), torch.where(form_hit, new_b, cur_b).unsqueeze(-1)
+                        )
+
             # Consume Charge boost once an Electric damaging move connects
             is_charge_consumed = dmg_move_hits & (move_type_idx == TYPE_TO_IDX["electric"]) & (p_actor[:, :, :, MonIdx.CHARGE_ACTIVE] > 0.5)
             if torch.any(is_charge_consumed):
@@ -2856,6 +3171,7 @@ def _execute_attack_cascade_torch(
                 sec_burn_block = (chosen_move[:, :, :, MoveIdx.SEC_STATUS_START + STATUS_TO_IDX["burn"]] > 0.5) & (
                     (eff_tgt_ab == float(AbilityID.THERMAL_EXCHANGE))
                     | (eff_tgt_ab == float(AbilityID.WATER_BUBBLE))
+                    | (eff_tgt_ab == float(AbilityID.WATER_VEIL))
                     | (t1_idx == TYPE_TO_IDX["fire"])
                     | (has_t2 & (t2_idx == TYPE_TO_IDX["fire"]))
                 )
@@ -3188,7 +3504,7 @@ def _execute_attack_cascade_torch(
         if torch.any(actor_connected_any):
             cur_a_hp = torch.gather(P_mc[:, :, :, :, MonIdx.HP_CUR], 3, actor_slot.unsqueeze(-1)).squeeze(-1)
             max_a_hp = torch.gather(P_mc[:, :, :, :, MonIdx.HP_MAX], 3, actor_slot.unsqueeze(-1)).squeeze(-1)
-            # Life Orb 10% recoil (once per move connection; suppressed when Sheer Force boosts the move)
+            # Life Orb 10% recoil (once per move connection; suppressed by Sheer Force or Magic Guard)
             if flags.has_life_orb:
                 lo_recoil_mask = (
                     actor_connected_any
@@ -3196,6 +3512,7 @@ def _execute_attack_cascade_torch(
                     & act_item_active
                     & (act_item == float(ItemID.LIFE_ORB))
                     & (~sheer_force_active)
+                    & (att_ab != float(AbilityID.MAGIC_GUARD))
                     & (cur_a_hp > 0.0)
                 )
                 if torch.any(lo_recoil_mask):
@@ -3223,7 +3540,12 @@ def _execute_attack_cascade_torch(
                         _check_white_herb_and_unburden_torch(P_mc, actor_slot)
             if flags.has_sitrus_berry:
                 act_unv_end = _is_side_unnerved_torch(P_mc, actor_slot) if flags.has_unnerve else None
-                _check_sitrus_berry_and_unburden_torch(P_mc, actor_slot, blocked_mask=act_unv_end)
+                _check_sitrus_berry_and_unburden_torch(
+                    P_mc,
+                    actor_slot,
+                    blocked_mask=act_unv_end,
+                    cud_chew_buf=_get_ev("cud_chew_pending") if flags.has_cud_chew else None,
+                )
 
             # Post-Attack Forced Recharge Flag (Hyper Beam, Giga Impact, Blast Burn, Hydro Cannon, etc.)
             is_recharge_move = chosen_move[:, :, :, MoveIdx.IS_RECHARGE_MOVE] > 0.5
@@ -3271,6 +3593,9 @@ def _execute_attack_cascade_torch(
                     M_mc.scatter_(3, act_m_exp, torch.where(piv_m_exp, m_bn_cur, m_act_cur).unsqueeze(3))
                     M_mc.scatter_(3, bn_m_exp, torch.where(piv_m_exp, m_act_cur, m_bn_cur).unsqueeze(3))
                     _apply_toxic_spikes_to_dynamic_slot_torch(F_mc, P_mc, actor_slot, can_pivot, flags)
+
+        if flags.has_mirror_herb and pre_step_boosts is not None:
+            _check_mirror_herb_and_unburden_torch(P_mc, active_slot_lut, pre_step_boosts)
 
     # Clear spent recharge lock ONLY for slots that started this turn recharging
     # (Preserves newly inflicted MUST_RECHARGE = 1.0 from Hyper Beam/Giga Impact into EOT & Ply-2!)

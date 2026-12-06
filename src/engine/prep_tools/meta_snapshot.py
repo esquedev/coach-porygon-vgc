@@ -252,7 +252,7 @@ class TopNMetaSnapshot:
 
 
 _SNAPSHOT_CACHE_LOCK = threading.Lock()
-_SNAPSHOT_CACHE: Dict[int, TopNMetaSnapshot] = {}
+_SNAPSHOT_CACHE: Dict[Tuple[str, int], TopNMetaSnapshot] = {}
 _SLUG_MAP_CACHE: Optional[Dict[str, Dict[str, str]]] = None
 _BASE64_SPRITE_CACHE: Dict[str, str] = {}
 
@@ -465,89 +465,180 @@ def _build_legal_bulk_profiles(base_stats: Dict[str, int]) -> Dict[str, Defender
     return profiles
 
 
-def get_top_n_meta_snapshot(top_n: int = 50) -> TopNMetaSnapshot:
-    """Query DuckDB for the Top-N Regulation M-C regional meta snapshot (cached in-memory)."""
-    clamped_n = max(1, min(100, int(top_n)))
-    with _SNAPSHOT_CACHE_LOCK:
-        if clamped_n in _SNAPSHOT_CACHE:
-            return _SNAPSHOT_CACHE[clamped_n]
+def _load_ladder_seed(reg_key: str) -> Optional[Dict[str, Any]]:
+    """Load optional Day-0 ladder seed JSON when a regulation has zero MunchStats archives."""
+    seed_path = REPO_ROOT / "src" / "engine" / "data" / "munchstats" / reg_key / "ladder_seed.json"
+    if not seed_path.is_file():
+        return None
+    try:
+        data = json.loads(seed_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) and data.get("entries") else None
+    except Exception:
+        return None
 
+
+def get_top_n_meta_snapshot(top_n: int = 50) -> TopNMetaSnapshot:
+    """Query DuckDB for the Top-N regional meta snapshot keyed per active regulation."""
+    clamped_n = max(1, min(100, int(top_n)))
     reg = get_registry()
+    reg_key = str(getattr(reg, "regulation", "reg_mc"))
+    cache_key = (reg_key, clamped_n)
+    with _SNAPSHOT_CACHE_LOCK:
+        cached = _SNAPSHOT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
     total_row = reg.query("SELECT COUNT(*) AS cnt FROM tournament_standings;")
     total_teams = int(total_row[0]["cnt"]) if total_row else 0
-
     legal_items_rows = reg.query("SELECT name FROM items;")
     legal_item_names: Set[str] = {str(r["name"]) for r in legal_items_rows if r.get("name")}
     resist_berry_types = _load_resist_berry_type_map()
 
-    top_species_rows = reg.query(
-        """
-        SELECT species,
-               COUNT(*) AS cnt,
-               SUM(CASE WHEN placement <= 32 THEN 1 ELSE 0 END) AS t32
-        FROM tournament_team_slots
-        GROUP BY species
-        ORDER BY cnt DESC, species ASC
-        LIMIT ?
-        """,
-        [clamped_n],
-    )
-
-    species_list = [str(r["species"]) for r in top_species_rows]
-    if not species_list:
-        snap = TopNMetaSnapshot(total_teams=total_teams, top_n=clamped_n, entries=())
-        with _SNAPSHOT_CACHE_LOCK:
-            _SNAPSHOT_CACHE[clamped_n] = snap
-        return snap
-
-    placeholders = ",".join("?" for _ in species_list)
-
-    # Aggregate natures, items, abilities in 3 clean grouped SQL queries
-    nature_rows = reg.query(
-        f"""
-        SELECT species, nature, COUNT(*) AS cnt
-        FROM tournament_team_slots
-        WHERE species IN ({placeholders}) AND nature IS NOT NULL AND nature != ''
-        GROUP BY species, nature
-        ORDER BY species, cnt DESC
-        """,
-        species_list,
-    )
-    item_rows = reg.query(
-        f"""
-        SELECT species, item, COUNT(*) AS cnt
-        FROM tournament_team_slots
-        WHERE species IN ({placeholders}) AND item IS NOT NULL AND item != ''
-        GROUP BY species, item
-        ORDER BY species, cnt DESC
-        """,
-        species_list,
-    )
-    ability_rows = reg.query(
-        f"""
-        SELECT species, ability, COUNT(*) AS cnt
-        FROM tournament_team_slots
-        WHERE species IN ({placeholders}) AND ability IS NOT NULL AND ability != ''
-        GROUP BY species, ability
-        ORDER BY species, cnt DESC
-        """,
-        species_list,
-    )
-
+    seed_data = _load_ladder_seed(reg_key) if (total_teams == 0 and reg_key != "reg_mc") else None
+    top_species_rows: List[Dict[str, Any]] = []
     natures_by_sp: Dict[str, List[Tuple[str, int]]] = {}
-    for r in nature_rows:
-        natures_by_sp.setdefault(str(r["species"]), []).append((str(r["nature"]), int(r["cnt"])))
-
     items_by_sp: Dict[str, List[Tuple[str, int]]] = {}
-    for r in item_rows:
-        it = str(r["item"])
-        # Strict Anti-Hallucination filter: only items present in DuckDB Reg M-C items catalog
-        if it in legal_item_names:
-            items_by_sp.setdefault(str(r["species"]), []).append((it, int(r["cnt"])))
-
     abilities_by_sp: Dict[str, List[Tuple[str, int]]] = {}
-    for r in ability_rows:
-        abilities_by_sp.setdefault(str(r["species"]), []).append((str(r["ability"]), int(r["cnt"])))
+
+    if seed_data is not None:
+        total_teams = max(1, int(seed_data.get("total_teams", 1000)))
+        seen_sp: Set[str] = set()
+        min_seed_cnt = total_teams
+        for se in seed_data["entries"][:clamped_n]:
+            sp = str(se.get("species") or "").strip()
+            if not sp or sp in seen_sp or query_pokedex_entry(sp) is None:
+                continue
+            seen_sp.add(sp)
+            cnt = max(2, int(round(float(se.get("usage_pct", 10.0)) * total_teams / 100.0)))
+            min_seed_cnt = min(min_seed_cnt, cnt)
+            top_species_rows.append({"species": sp, "cnt": cnt, "t32": max(1, cnt // 4)})
+            natures_by_sp[sp] = [(str(n), int(w)) for n, w in (se.get("natures") or []) if n]
+            items_by_sp[sp] = [
+                (str(it), int(w)) for it, w in (se.get("items") or []) if str(it) in legal_item_names
+            ]
+            abilities_by_sp[sp] = [(str(ab), int(w)) for ab, w in (se.get("abilities") or []) if ab]
+
+        # Top up remaining ranks (e.g. #31..#50) from Reg M-C regional usage filtered to active regulation Pokédex
+        remaining = clamped_n - len(top_species_rows)
+        if remaining > 0:
+            fb_reg = get_registry("reg_mc")
+            fb_total_row = fb_reg.query("SELECT COUNT(*) AS cnt FROM tournament_standings;")
+            fb_total = max(1, int(fb_total_row[0]["cnt"]) if fb_total_row else 1)
+            fb_rows = fb_reg.query(
+                """
+                SELECT species, COUNT(*) AS cnt,
+                       SUM(CASE WHEN placement <= 32 THEN 1 ELSE 0 END) AS t32
+                FROM tournament_team_slots
+                GROUP BY species
+                ORDER BY cnt DESC, species ASC
+                LIMIT ?
+                """,
+                [clamped_n + len(seen_sp) + 15],
+            )
+            extra_sp: List[str] = []
+            max_extra_cnt = max(1, min_seed_cnt - 1)
+            for idx_fb, r in enumerate(fb_rows):
+                sp = str(r["species"])
+                if sp in seen_sp or query_pokedex_entry(sp) is None:
+                    continue
+                seen_sp.add(sp)
+                scaled_cnt = max(1, min(max_extra_cnt, int(round((int(r["cnt"]) / fb_total) * total_teams * 0.25))))
+                max_extra_cnt = max(1, min(max_extra_cnt, scaled_cnt))
+                top_species_rows.append({"species": sp, "cnt": scaled_cnt, "t32": max(0, scaled_cnt // 4)})
+                extra_sp.append(sp)
+                if len(extra_sp) >= remaining:
+                    break
+            if extra_sp:
+                ph_fb = ",".join("?" for _ in extra_sp)
+                for r in fb_reg.query(
+                    f"SELECT species, nature, COUNT(*) AS cnt FROM tournament_team_slots WHERE species IN ({ph_fb}) AND nature IS NOT NULL AND nature != '' GROUP BY species, nature ORDER BY species, cnt DESC",
+                    extra_sp,
+                ):
+                    natures_by_sp.setdefault(str(r["species"]), []).append((str(r["nature"]), int(r["cnt"])))
+                for r in fb_reg.query(
+                    f"SELECT species, item, COUNT(*) AS cnt FROM tournament_team_slots WHERE species IN ({ph_fb}) AND item IS NOT NULL AND item != '' GROUP BY species, item ORDER BY species, cnt DESC",
+                    extra_sp,
+                ):
+                    it = str(r["item"])
+                    if it in legal_item_names:
+                        items_by_sp.setdefault(str(r["species"]), []).append((it, int(r["cnt"])))
+                for r in fb_reg.query(
+                    f"SELECT species, ability, COUNT(*) AS cnt FROM tournament_team_slots WHERE species IN ({ph_fb}) AND ability IS NOT NULL AND ability != '' GROUP BY species, ability ORDER BY species, cnt DESC",
+                    extra_sp,
+                ):
+                    abilities_by_sp.setdefault(str(r["species"]), []).append((str(r["ability"]), int(r["cnt"])))
+    else:
+        usage_reg = reg
+        if total_teams == 0 and reg_key != "reg_mc":
+            usage_reg = get_registry("reg_mc")
+            fb_row = usage_reg.query("SELECT COUNT(*) AS cnt FROM tournament_standings;")
+            total_teams = int(fb_row[0]["cnt"]) if fb_row else 0
+
+        top_species_rows = usage_reg.query(
+            """
+            SELECT species,
+                   COUNT(*) AS cnt,
+                   SUM(CASE WHEN placement <= 32 THEN 1 ELSE 0 END) AS t32
+            FROM tournament_team_slots
+            GROUP BY species
+            ORDER BY cnt DESC, species ASC
+            LIMIT ?
+            """,
+            [clamped_n],
+        )
+
+        species_list = [str(r["species"]) for r in top_species_rows]
+        if not species_list:
+            snap = TopNMetaSnapshot(total_teams=total_teams, top_n=clamped_n, entries=())
+            with _SNAPSHOT_CACHE_LOCK:
+                _SNAPSHOT_CACHE[cache_key] = snap
+            return snap
+
+        placeholders = ",".join("?" for _ in species_list)
+
+        # Aggregate natures, items, abilities in 3 clean grouped SQL queries
+        nature_rows = usage_reg.query(
+            f"""
+            SELECT species, nature, COUNT(*) AS cnt
+            FROM tournament_team_slots
+            WHERE species IN ({placeholders}) AND nature IS NOT NULL AND nature != ''
+            GROUP BY species, nature
+            ORDER BY species, cnt DESC
+            """,
+            species_list,
+        )
+        item_rows = usage_reg.query(
+            f"""
+            SELECT species, item, COUNT(*) AS cnt
+            FROM tournament_team_slots
+            WHERE species IN ({placeholders}) AND item IS NOT NULL AND item != ''
+            GROUP BY species, item
+            ORDER BY species, cnt DESC
+            """,
+            species_list,
+        )
+        ability_rows = usage_reg.query(
+            f"""
+            SELECT species, ability, COUNT(*) AS cnt
+            FROM tournament_team_slots
+            WHERE species IN ({placeholders}) AND ability IS NOT NULL AND ability != ''
+            GROUP BY species, ability
+            ORDER BY species, cnt DESC
+            """,
+            species_list,
+        )
+
+        for r in nature_rows:
+            natures_by_sp.setdefault(str(r["species"]), []).append((str(r["nature"]), int(r["cnt"])))
+
+        for r in item_rows:
+            it = str(r["item"])
+            # Strict Anti-Hallucination filter: only items present in active regulation DuckDB items catalog
+            if it in legal_item_names:
+                items_by_sp.setdefault(str(r["species"]), []).append((it, int(r["cnt"])))
+
+        for r in ability_rows:
+            abilities_by_sp.setdefault(str(r["species"]), []).append((str(r["ability"]), int(r["cnt"])))
 
     entries: List[MetaPokemonEntry] = []
     for rank_idx, sp_row in enumerate(top_species_rows, 1):
@@ -645,11 +736,12 @@ def get_top_n_meta_snapshot(top_n: int = 50) -> TopNMetaSnapshot:
                     terrain_seed_pct = pct_val
                     break
 
-        # Choose most tactically impactful default simulated item (strictly Reg M-C legal)
+        # Choose most tactically impactful default simulated item (strictly legal in active regulation)
         default_item = top_item
         if default_item not in (
             "Sitrus Berry",
             "Focus Sash",
+            "Assault Vest",
             resist_berry,
             terrain_seed,
         ):
@@ -727,5 +819,5 @@ def get_top_n_meta_snapshot(top_n: int = 50) -> TopNMetaSnapshot:
 
     snap = TopNMetaSnapshot(total_teams=total_teams, top_n=clamped_n, entries=tuple(entries))
     with _SNAPSHOT_CACHE_LOCK:
-        _SNAPSHOT_CACHE[clamped_n] = snap
+        _SNAPSHOT_CACHE[cache_key] = snap
     return snap

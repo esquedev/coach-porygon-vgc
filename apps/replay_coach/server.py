@@ -18,6 +18,7 @@ import html as html_lib
 import io
 import json
 import mimetypes
+import os
 from pathlib import Path
 import re
 import threading
@@ -25,9 +26,11 @@ import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from engine.damage_calc.bridge import get_champions_calc
+from engine.db_registry import get_registry, use_regulation
+from engine.game_rules import REGULATION_PROFILES, STUDIO_DEFAULT_REGULATION, normalize_regulation_id
 from engine.inference.set_inferencer import (
     MissingOTSError,
     OpponentSetInferencer,
@@ -36,6 +39,8 @@ from engine.inference.set_inferencer import (
 from engine.prep_tools import (
     build_damage_matrix_html,
     build_speed_tiers_html,
+    build_team_analyzer_html,
+    build_team_analyzer_payload,
 )
 from engine.solver.hybrid_scheduler import (
     probe_hardware_resources,
@@ -45,16 +50,25 @@ from engine.solver.lead_matchup_solver import (
     LeadMatchupConfig,
     LeadMatchupSolver,
 )
+from engine.telemetry import CANONICAL_TELEMETRY_TAGS
 from engine.telemetry.extractor import (
     CSV_COLUMNS,
     TurnTelemetryRecord,
     _generate_match_id,
+    _normalize_csv_row,
 )
 from engine.terminology import export_glossary_payload
 from engine.vgc_tensor_core.state_machine import AnalysisCancelledError
 from engine.vgc_tensor_core.victory_equity import EQUITY_ENGINE_VERSION
 
 from .gpu_coach_engine import GPUReplayCoachEngine, compute_match_summary
+from .local_llm_commentator import (
+    DEFAULT_LOCAL_LLM_MODEL,
+    DEFAULT_LOCAL_LLM_URL,
+    comment_turn_with_local_llm,
+    probe_local_llm,
+    release_gpu_vram_before_llm,
+)
 from .ots_db import (
     DEFAULT_OPPONENT_PASTE,
     DEFAULT_TRAINER_1_PASTE,
@@ -65,19 +79,24 @@ from .ots_db import (
 )
 from .protocol_parser import (
     ParsedReplay,
-    anonymize_showdown_log_text,
+    PovResolutionError,
     assign_bo3_game_numbers,
     format_evless_ots_paste,
-    format_showdown_opponent_label,
+    parse_nickname_list,
     parse_showdown_replay,
     sort_replay_entries,
 )
+from .storage import ReplayCoachStorage
 
 APP_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = APP_ROOT.parents[1]
 STATIC_DIR = APP_ROOT / "static"
 VENDOR_DIR = APP_ROOT / "vendor"
 ASSETS_DIR = REPO_ROOT / "assets"
+
+
+class MissingTrainer1TeamError(ValueError):
+    """Raised when launching full analysis on a closed-sheet replay without a `trainer_1` roster."""
 TELEMETRY_ROOT = REPO_ROOT / "data" / "telemetry"
 BUG_REPORTS_DIR = REPO_ROOT / "reports" / "bug_logs"
 BUG_REPORT_EMAIL = "esquedevil94@gmail.com"
@@ -92,12 +111,20 @@ class ReplayCoachAppState:
         preload_sample: bool = False,
         db_path: Optional[Path] = None,
         device: Optional[str] = None,
+        storage: Optional[ReplayCoachStorage] = None,
     ) -> None:
         self.lock = threading.Lock()
         self._stream_cancel_lock = threading.Lock()
         self._active_cancel_event: Optional[threading.Event] = None
         self._active_stream_coord: Optional[threading.Thread] = None
-        self.ots_db = OTSRosterDatabase(db_path=db_path) if db_path is not None else OTSRosterDatabase()
+        self.storage = storage if storage is not None else ReplayCoachStorage(db_path=db_path)
+        self.ots_db = OTSRosterDatabase(storage=self.storage)
+        prof = self.ots_db.get_user_profile()
+        self.active_regulation: str = normalize_regulation_id(prof.get("active_regulation") or STUDIO_DEFAULT_REGULATION)
+        self.my_nicknames: List[str] = parse_nickname_list(prof.get("showdown_nicknames") or "")
+        self.llm_endpoint: str = str(prof.get("llm_endpoint") or "").strip()
+        self.llm_model: str = str(prof.get("llm_model") or "").strip()
+        self.llm_auto_comment: bool = bool(True if prof.get("llm_auto_comment") is None else prof.get("llm_auto_comment"))
         self.gpu_engine = GPUReplayCoachEngine(self.ots_db, device=device)
         self.raw_replay_html: str = ""
         self.pov_trainer: str = ""
@@ -124,6 +151,7 @@ class ReplayCoachAppState:
         self.lead_ephemeral_t2_inference: Optional[SeriesSPInferenceReport] = None
         self.lead_ephemeral_t2_spreads: Dict[str, Dict[str, int]] = {}
         self._lead_solver: Optional[LeadMatchupSolver] = None
+        self._llm_status_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
         # Warm SmogonChampionsCalc on the main thread so MiniRacer V8 teardown is always thread-safe
         get_champions_calc()
 
@@ -139,6 +167,102 @@ class ReplayCoachAppState:
                 t1_roster_id="treces_gc_char_y_v4",
                 t2_roster_id="matchagotme_camerupt_tr",
             )
+
+    def close(self) -> None:
+        """Cancel any active stream and close the persistent DuckDB storage handle idempotently."""
+        try:
+            self.cancel_active_stream()
+        except Exception:
+            pass
+        if getattr(self, "ots_db", None) is not None:
+            self.ots_db.close()
+        if getattr(self, "storage", None) is not None:
+            self.storage.close()
+
+    def get_user_profile_payload(self) -> Dict[str, Any]:
+        """Return persisted user profile settings and available Regulation M-C/M-D profiles."""
+        prof = self.ots_db.get_user_profile()
+        self.active_regulation = normalize_regulation_id(prof.get("active_regulation") or STUDIO_DEFAULT_REGULATION)
+        self.my_nicknames = parse_nickname_list(prof.get("showdown_nicknames") or "")
+        self.llm_endpoint = str(prof.get("llm_endpoint") or "").strip()
+        self.llm_model = str(prof.get("llm_model") or "").strip()
+        self.llm_auto_comment = bool(True if prof.get("llm_auto_comment") is None else prof.get("llm_auto_comment"))
+        return {
+            "ok": True,
+            "showdown_nicknames": prof.get("showdown_nicknames") or "",
+            "nicknames": list(self.my_nicknames),
+            "active_regulation": self.active_regulation,
+            "llm_endpoint": self.llm_endpoint,
+            "llm_model": self.llm_model,
+            "llm_auto_comment": self.llm_auto_comment,
+            "available_regulations": [
+                {
+                    "id": reg_id,
+                    "label": REGULATION_PROFILES[reg_id]["label"],
+                    "frozen": bool(REGULATION_PROFILES[reg_id].get("frozen", False)),
+                }
+                for reg_id in ("reg_md", "reg_mc")
+                if reg_id in REGULATION_PROFILES
+            ],
+            "updated_at": prof.get("updated_at") or "",
+        }
+
+    def update_user_profile(
+        self,
+        showdown_nicknames: Optional[str | Sequence[str]] = None,
+        active_regulation: Optional[str] = None,
+        llm_endpoint: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        llm_auto_comment: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Persist user Showdown nicknames, active Regulation, and Local LLM settings."""
+        nick_str: Optional[str] = None
+        if showdown_nicknames is not None:
+            nicks = parse_nickname_list(showdown_nicknames)
+            nick_str = ", ".join(nicks)
+            self.my_nicknames = nicks
+        reg_val = normalize_regulation_id(active_regulation) if active_regulation is not None else None
+        if reg_val is not None:
+            self.active_regulation = reg_val
+        ep_val: Optional[str] = None
+        if llm_endpoint is not None:
+            ep_val = str(llm_endpoint).strip()
+            self.llm_endpoint = ep_val
+            self._llm_status_cache = (0.0, {})
+        mod_val: Optional[str] = None
+        if llm_model is not None:
+            mod_val = str(llm_model).strip()
+            self.llm_model = mod_val
+            self._llm_status_cache = (0.0, {})
+        if llm_auto_comment is not None:
+            self.llm_auto_comment = bool(llm_auto_comment)
+        self.ots_db.save_user_profile(
+            showdown_nicknames=nick_str,
+            active_regulation=reg_val,
+            llm_endpoint=ep_val,
+            llm_model=mod_val,
+            llm_auto_comment=llm_auto_comment,
+        )
+        return self.get_user_profile_payload()
+
+    def _resolve_effective_nicknames(
+        self,
+        pov_trainer: Optional[str] = None,
+        my_nicknames: Optional[str | Sequence[str]] = None,
+    ) -> List[str]:
+        """Collect explicit user Showdown nicknames for strict fail-closed POV resolution."""
+        if my_nicknames is not None:
+            nicks = parse_nickname_list(my_nicknames)
+            if pov_trainer and str(pov_trainer).strip():
+                for x in parse_nickname_list(pov_trainer):
+                    if x.lower() not in {n.lower() for n in nicks}:
+                        nicks.append(x)
+            return nicks
+        if pov_trainer is not None and str(pov_trainer).strip():
+            return parse_nickname_list(pov_trainer)
+        if self.my_nicknames:
+            return list(self.my_nicknames)
+        return parse_nickname_list(self.pov_trainer)
 
     def start_new_stream_cancel_event(self) -> threading.Event:
         """Cancel any previously running SSE analysis, wait for it to stop, and register a fresh event."""
@@ -167,23 +291,363 @@ class ReplayCoachAppState:
                 return True
             return False
 
+    def _get_cached_llm_status(
+        self,
+        force_refresh: bool = False,
+        endpoint_override: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return a fast TTL-cached (10s) local LLM endpoint probe for Studio status pills & drawer."""
+        eff_url = (str(endpoint_override).strip() if endpoint_override is not None else self.llm_endpoint) or None
+        now_m = time.monotonic()
+        ts_prev, payload_prev = self._llm_status_cache
+        if (
+            not force_refresh
+            and endpoint_override is None
+            and payload_prev
+            and (now_m - ts_prev) < 10.0
+        ):
+            out = dict(payload_prev)
+            out["configured_endpoint"] = self.llm_endpoint or out.get("endpoint") or DEFAULT_LOCAL_LLM_URL
+            out["configured_model"] = self.llm_model or out.get("default_model") or DEFAULT_LOCAL_LLM_MODEL
+            out["auto_comment"] = self.llm_auto_comment
+            return out
+        st = probe_local_llm(base_url=eff_url, timeout_s=0.6)
+        st["configured_endpoint"] = self.llm_endpoint or st.get("endpoint") or DEFAULT_LOCAL_LLM_URL
+        st["configured_model"] = self.llm_model or st.get("default_model") or DEFAULT_LOCAL_LLM_MODEL
+        st["auto_comment"] = self.llm_auto_comment
+        if endpoint_override is None:
+            self._llm_status_cache = (now_m, dict(st))
+        return st
+
+    def test_local_llm_connection(
+        self,
+        base_url: Optional[str] = None,
+        model: Optional[str] = None,
+        lang: str = "es",
+    ) -> Dict[str, Any]:
+        """Probe Ollama/OpenAI-compatible endpoint and execute a fast 1-turn live coaching sanity check."""
+        eff_url = (str(base_url).strip() if base_url is not None else self.llm_endpoint) or None
+        eff_model = (str(model).strip() if model is not None else self.llm_model) or None
+        status = probe_local_llm(base_url=eff_url, timeout_s=1.2)
+        sample_turn = {
+            "turn": 1,
+            "verdict_key": "inaccuracy",
+            "nash_value": 0.42,
+            "qre_value": 0.36,
+            "actual_action": {
+                "desc": "Protect + Shadow Ball -> slot B",
+                "opp_actual_desc": "Fake Out + Flare Blitz -> slot A",
+                "risk_ev": 0.24,
+                "cvar10": -0.35,
+                "nash_regret": 0.18,
+                "nash_pct": 14.0,
+            },
+            "top_actions": [
+                {
+                    "desc": "Tailwind + Shadow Ball -> slot B",
+                    "risk_ev": 0.42,
+                    "nash_pct": 68.0,
+                }
+            ],
+            "telemetry_tags": [{"tag": "[LEAD_EVAL]"}, {"tag": "[SPEED_INITIATIVE]"}],
+            "luck_vs_skill": {"decision_skill_delta": 0.18, "rng_downside_exposure": 0.11},
+        }
+        res = comment_turn_with_local_llm(
+            sample_turn,
+            base_url=eff_url,
+            model=eff_model,
+            lang=lang,
+            timeout_s=15.0,
+            allow_fallback=True,
+            regulation=self.active_regulation,
+        )
+        status["configured_endpoint"] = self.llm_endpoint or status.get("endpoint") or DEFAULT_LOCAL_LLM_URL
+        status["configured_model"] = self.llm_model or status.get("default_model") or DEFAULT_LOCAL_LLM_MODEL
+        status["auto_comment"] = self.llm_auto_comment
+        if base_url is None or str(base_url).strip() == self.llm_endpoint:
+            self._llm_status_cache = (time.monotonic(), dict(status))
+        return {
+            "ok": True,
+            "available": bool(status.get("available")),
+            "backend": str(status.get("backend") or "offline"),
+            "endpoint": str(status.get("endpoint") or eff_url or DEFAULT_LOCAL_LLM_URL),
+            "models": list(status.get("models") or []),
+            "active_model": str(res.get("model") or eff_model or DEFAULT_LOCAL_LLM_MODEL),
+            "source": str(res.get("source") or "deterministic_fallback"),
+            "latency_ms": float(res.get("latency_ms") or 0.0),
+            "sample_comment": str(res.get("comment") or ""),
+            "error": str(status.get("error") or ""),
+        }
+
+    def comment_match_turns_llm(
+        self,
+        turns: Any = None,
+        lang: str = "en",
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+        allow_fallback: bool = True,
+        session_id: Optional[str] = None,
+        game_number: int = 1,
+        team_folder: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run sequential local LLM (or deterministic fallback) commentary after GPU solving."""
+        from engine.telemetry import batch_update_comments
+
+        eff_url = (str(base_url).strip() if base_url is not None else self.llm_endpoint) or None
+        eff_model = (str(model).strip() if model is not None else self.llm_model) or None
+
+        release_gpu_vram_before_llm()
+        turn_list: List[Dict[str, Any]] = []
+        if isinstance(turns, dict):
+            for k in sorted(turns.keys(), key=lambda x: int(x) if str(x).isdigit() else 0):
+                val = turns[k]
+                if isinstance(val, dict):
+                    row = dict(val)
+                    row.setdefault("turn", int(k) if str(k).isdigit() else 1)
+                    turn_list.append(row)
+        elif isinstance(turns, (list, tuple)):
+            for item in turns:
+                if isinstance(item, dict):
+                    turn_list.append(dict(item))
+
+        if not turn_list:
+            raise ValueError("Provide non-empty audited turn payloads to comment.")
+
+        comments_by_turn: Dict[int, str] = {}
+        results: List[Dict[str, Any]] = []
+        source_counts = {"local_llm": 0, "deterministic_fallback": 0}
+        used_model = ""
+        active_reg = str(getattr(self, "active_regulation", "reg_md") or "reg_md")
+
+        for t_row in turn_list:
+            res = comment_turn_with_local_llm(
+                t_row,
+                base_url=eff_url,
+                model=eff_model,
+                lang=lang,
+                allow_fallback=allow_fallback,
+                regulation=active_reg,
+            )
+            t_num = int(res["turn"])
+            comments_by_turn[t_num] = str(res["comment"])
+            src = str(res["source"])
+            source_counts[src] = source_counts.get(src, 0) + 1
+            if res.get("model"):
+                used_model = str(res["model"])
+            results.append(res)
+            if session_id:
+                try:
+                    self.ots_db.update_bo3_turn_llm_comment(
+                        session_id=str(session_id),
+                        game_number=int(game_number or 1),
+                        turn_number=t_num,
+                        comment=str(res["comment"]),
+                        model=str(res.get("model") or ""),
+                    )
+                except Exception:
+                    pass
+
+        if self.replay is not None and comments_by_turn:
+            m_id = _generate_match_id(self.replay.raw_log_text or self.replay.replay_id)
+            g_num = int(
+                game_number
+                or getattr(self.replay, "wire_game_number", 0)
+                or getattr(self.replay, "game_index", 1)
+                or 1
+            )
+            try:
+                self.ots_db.update_telemetry_turn_comments(
+                    match_id=m_id,
+                    comments_by_turn=comments_by_turn,
+                    game_number=g_num,
+                    llm_model=used_model,
+                )
+            except Exception:
+                pass
+            if team_folder:
+                clean_tf = re.sub(r"[^a-zA-Z0-9_-]", "_", str(team_folder).strip().lower()).strip("_")
+                csv_path = TELEMETRY_ROOT / clean_tf / "battles_telemetry.csv"
+                if csv_path.is_file():
+                    try:
+                        batch_update_comments(csv_path, m_id, comments_by_turn, llm_model=used_model)
+                    except Exception:
+                        pass
+
+        return {
+            "ok": True,
+            "turns_commented": len(results),
+            "model": used_model,
+            "source_counts": source_counts,
+            "comments_by_turn": {str(k): v for k, v in comments_by_turn.items()},
+            "results": results,
+        }
+
+    def comment_single_turn_llm(
+        self,
+        turn_data: Dict[str, Any],
+        lang: str = "en",
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+        allow_fallback: bool = True,
+        team_folder: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Regenerate skill-grounded local LLM (or witness fallback) commentary for one turn."""
+        if not isinstance(turn_data, dict):
+            raise ValueError("Provide a valid analyzed turn dictionary.")
+        out = self.comment_match_turns_llm(
+            turns=[turn_data],
+            lang=lang,
+            model=model,
+            base_url=base_url,
+            allow_fallback=allow_fallback,
+            team_folder=team_folder,
+        )
+        res0 = (out.get("results") or [{}])[0]
+        return {
+            "ok": True,
+            "turn": int(res0.get("turn") or turn_data.get("turn") or 1),
+            "comment": str(res0.get("comment") or ""),
+            "source": str(res0.get("source") or "deterministic_fallback"),
+            "model": str(res0.get("model") or out.get("model") or ""),
+            "latency_ms": float(res0.get("latency_ms") or 0.0),
+        }
+
+    @staticmethod
+    def _normalize_team_folder_slug(raw_name: Optional[str]) -> str:
+        """Normalize a Team DB roster_id or folder label into a safe lowercase folder slug."""
+        cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", str(raw_name or "").strip().lower().replace(" ", "_")).strip("_")
+        return cleaned
+
+    def _get_telemetry_root(self) -> Path:
+        """Return active telemetry directory (supports test overrides without polluting repo `data/telemetry/`)."""
+        return getattr(self, "telemetry_root", TELEMETRY_ROOT)
+
     def list_telemetry_teams(self) -> List[str]:
-        """List existing team folders under `data/telemetry/`."""
-        teams: List[str] = []
-        if TELEMETRY_ROOT.exists():
-            for d in sorted(TELEMETRY_ROOT.iterdir()):
-                if d.is_dir() and not d.name.startswith("."):
-                    teams.append(d.name)
-        return teams
+        """List existing team folders backed by DuckDB `telemetry_turns` or CSV files."""
+        t_root = self._get_telemetry_root()
+        teams_set: set[str] = set()
+        if t_root.exists():
+            for d in sorted(t_root.iterdir()):
+                if d.is_dir() and not d.name.startswith(".") and (d / "battles_telemetry.csv").is_file():
+                    teams_set.add(d.name)
+        try:
+            for tf in self.ots_db.list_telemetry_team_folders():
+                teams_set.add(tf)
+        except Exception:
+            pass
+        return sorted(teams_set)
+
+    def get_team_db_telemetry_status(self) -> List[Dict[str, Any]]:
+        """Verify per-team CSV & DuckDB turn status for every Own Team in Team DB (read-only: creates zero files)."""
+        t_root = self._get_telemetry_root()
+        entries: List[Dict[str, Any]] = []
+        try:
+            own_rosters = self.ots_db.list_rosters(team_scope="own")
+        except Exception:
+            own_rosters = []
+        try:
+            all_db_rows = self.ots_db.list_telemetry_turn_rows(team_folder="all")
+        except Exception:
+            all_db_rows = []
+
+        db_turns_by_tf: Dict[str, int] = {}
+        db_matches_by_tf: Dict[str, set[str]] = {}
+        for r in all_db_rows:
+            tf = self._normalize_team_folder_slug(r.get("team_folder"))
+            if not tf:
+                continue
+            db_turns_by_tf[tf] = db_turns_by_tf.get(tf, 0) + 1
+            mid = str(r.get("match_id") or "").strip()
+            if mid:
+                db_matches_by_tf.setdefault(tf, set()).add(mid)
+
+        for roster in own_rosters:
+            rid = str(roster.get("roster_id") or "").strip()
+            slug = self._normalize_team_folder_slug(rid or roster.get("display_name"))
+            if not slug or slug == "all":
+                continue
+            csv_path = t_root / slug / "battles_telemetry.csv"
+            csv_exists = csv_path.is_file()
+            csv_rows = 0
+            if csv_exists and csv_path.stat().st_size > 0:
+                try:
+                    with open(csv_path, mode="r", newline="", encoding="utf-8") as f:
+                        csv_rows = sum(1 for row in csv.DictReader(f) if str(row.get("match_id") or "").strip())
+                except Exception:
+                    csv_rows = 0
+            rel_csv = (
+                csv_path.relative_to(REPO_ROOT).as_posix()
+                if csv_path.is_relative_to(REPO_ROOT)
+                else csv_path.as_posix()
+            )
+            entries.append(
+                {
+                    "roster_id": rid,
+                    "display_name": str(roster.get("display_name") or rid),
+                    "regulation": str(roster.get("regulation") or "Reg M-D"),
+                    "archetype": str(roster.get("archetype") or ""),
+                    "team_folder": slug,
+                    "csv_exists": csv_exists,
+                    "csv_path": rel_csv,
+                    "csv_rows": csv_rows,
+                    "db_turns": db_turns_by_tf.get(slug, 0),
+                    "db_matches": len(db_matches_by_tf.get(slug, set())),
+                    "species_sprites": (roster.get("species_sprites") or [])[:6],
+                }
+            )
+        return entries
+
+    def sync_team_csv_from_duckdb(self, team_folder: str) -> Optional[str]:
+        """Create or update `data/telemetry/<team>/battles_telemetry.csv` from DuckDB analyzed turns (only when turns exist)."""
+        clean_team = self._normalize_team_folder_slug(team_folder)
+        if not clean_team or clean_team == "all":
+            return None
+        db_rows = self.ots_db.list_telemetry_turn_rows(team_folder=clean_team)
+        if not db_rows:
+            return None
+
+        t_root = self._get_telemetry_root()
+        csv_path = t_root / clean_team / "battles_telemetry.csv"
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+
+        db_keys = {
+            (str(r.get("match_id") or "").strip(), int(r.get("game_number") or 1), int(r.get("turn") or 0))
+            for r in db_rows
+        }
+        preserved_csv_rows: List[Dict[str, Any]] = []
+        if csv_path.is_file() and csv_path.stat().st_size > 0:
+            try:
+                with open(csv_path, mode="r", newline="", encoding="utf-8") as f:
+                    for row in csv.DictReader(f):
+                        mid = str(row.get("match_id") or "").strip()
+                        if not mid:
+                            continue
+                        rk = (mid, int(float(row.get("game_number") or 1)), int(float(row.get("turn") or 0)))
+                        if rk not in db_keys:
+                            preserved_csv_rows.append(_normalize_csv_row(row))
+            except Exception:
+                preserved_csv_rows = []
+
+        merged = preserved_csv_rows + [_normalize_csv_row(r) for r in db_rows]
+        with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(merged)
+
+        return (
+            csv_path.relative_to(REPO_ROOT).as_posix()
+            if csv_path.is_relative_to(REPO_ROOT)
+            else csv_path.as_posix()
+        )
 
     def create_telemetry_team(self, team_folder: str) -> Dict[str, Any]:
-        """Create a new local team folder under `data/telemetry/<team>/battles_telemetry.csv`."""
-        raw_name = (team_folder or "").strip().lower().replace(" ", "_")
-        clean_team = re.sub(r"[^a-zA-Z0-9_-]", "_", raw_name).strip("_")
+        """Explicitly verify or create a per-team CSV under `data/telemetry/<team>/battles_telemetry.csv`."""
+        clean_team = self._normalize_team_folder_slug(team_folder)
         if not clean_team or clean_team == "all":
             raise ValueError("Provide a valid team folder name (letters, numbers, hyphens, or underscores).")
 
-        csv_path = TELEMETRY_ROOT / clean_team / "battles_telemetry.csv"
+        t_root = self._get_telemetry_root()
+        csv_path = t_root / clean_team / "battles_telemetry.csv"
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         created = False
         if not csv_path.exists() or csv_path.stat().st_size == 0:
@@ -191,6 +655,8 @@ class ReplayCoachAppState:
                 writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
                 writer.writeheader()
             created = True
+            # Hydrate any already-analyzed DuckDB turns for this team into the new CSV
+            self.sync_team_csv_from_duckdb(clean_team)
 
         rel_csv = (
             csv_path.relative_to(REPO_ROOT).as_posix()
@@ -203,6 +669,7 @@ class ReplayCoachAppState:
             "csv_path": rel_csv,
             "created": created,
             "teams": self.list_telemetry_teams(),
+            "team_db_entries": self.get_team_db_telemetry_status(),
         }
 
     def _enrich_inference_payload(
@@ -210,14 +677,30 @@ class ReplayCoachAppState:
         report: SeriesSPInferenceReport,
         override_spreads: Optional[Dict[str, Dict[str, int]]] = None,
     ) -> Dict[str, Any]:
-        """Serialize a `SeriesSPInferenceReport` with local Pokémon & item sprite URLs."""
+        """Serialize a `SeriesSPInferenceReport` with local Pokémon/item sprites and move types."""
         raw = report.to_dict()
+        is_closed_sheet = bool(raw.get("closed_sheet_inferred", False))
+        reg = get_registry(self.active_regulation)
         enriched_mons: List[Dict[str, Any]] = []
         for m in raw.get("pokemon", []):
             sprites = resolve_sprite_urls(m.get("base_species") or m.get("species"), m.get("item"))
             m_copy = dict(m)
             m_copy["sprite_url"] = sprites["sprite_url"]
             m_copy["item_sprite_url"] = sprites["item_sprite_url"]
+            rev_clues = dict(m_copy.get("revealed_clues") or {})
+            rev_moves_set = {str(mv).lower() for mv in (rev_clues.get("revealed_moves") or [])}
+            move_details: List[Dict[str, Any]] = []
+            for mv_name in m_copy.get("moves") or []:
+                mv_row = reg.get_move(mv_name) if mv_name else None
+                mv_type = str((mv_row or {}).get("type") or "Normal")
+                move_details.append(
+                    {
+                        "name": mv_name,
+                        "type": mv_type,
+                        "revealed": (not is_closed_sheet) or (str(mv_name).lower() in rev_moves_set),
+                    }
+                )
+            m_copy["move_details"] = move_details
             if override_spreads:
                 cand = (
                     override_spreads.get(m_copy["base_species"])
@@ -231,6 +714,7 @@ class ReplayCoachAppState:
         paste_text = report.build_paste(override_spreads=override_spreads)
         raw["pokemon"] = enriched_mons
         raw["paste_text"] = paste_text
+        raw["closed_sheet_inferred"] = is_closed_sheet
         raw["validation"] = self.ots_db.validate_paste(paste_text) if paste_text else None
         return raw
 
@@ -239,8 +723,9 @@ class ReplayCoachAppState:
         replays: Sequence[Dict[str, Any]],
         pov_trainer: Optional[str] = None,
         use_sample: bool = False,
+        my_nicknames: Optional[str | Sequence[str]] = None,
     ) -> Dict[str, Any]:
-        """Preview 1..3 Showdown replays as a unified Bo1/Bo3 bundle, extracting `|showteam|` OTS."""
+        """Preview 1..3 Showdown replays as a unified Bo1/Bo3 bundle with strict per-game POV."""
         items: List[Dict[str, str]] = []
         if use_sample and SAMPLE_REPLAY_PATH.exists():
             items.append(
@@ -263,18 +748,17 @@ class ReplayCoachAppState:
         items, orig_order = sort_replay_entries(items)
         game_nums = assign_bo3_game_numbers(items)
 
+        effective_nicks = ["treces_gc"] if use_sample and not (my_nicknames or pov_trainer) else self._resolve_effective_nicknames(pov_trainer=pov_trainer, my_nicknames=my_nicknames)
         parsed_list: List[ParsedReplay] = []
-        resolved_pov = pov_trainer
-        for pos, (it, g_num) in enumerate(zip(items, game_nums), 1):
-            p = parse_showdown_replay(
-                it["raw_input"],
-                pov_trainer=resolved_pov,
-                game_index=g_num,
-                anonymize_opponent=True,
-            )
-            if pos == 1 and not resolved_pov:
-                resolved_pov = p.trainer_1_name
-            parsed_list.append(p)
+        with use_regulation(self.active_regulation):
+            for it, g_num in zip(items, game_nums):
+                p = parse_showdown_replay(
+                    it["raw_input"],
+                    pov_nicknames=effective_nicks,
+                    strict_pov=True,
+                    game_index=g_num,
+                )
+                parsed_list.append(p)
 
         first = parsed_list[0]
         # Pool |showteam| EV-less OTS across all games
@@ -344,11 +828,12 @@ class ReplayCoachAppState:
             "games": games_meta,
             "replay_id": first.replay_id,
             "format_name": first.format_name,
+            "detected_regulation": first.detected_regulation,
+            "active_regulation": self.active_regulation,
             "trainer_1_name": first.trainer_1_name,
             "trainer_2_name": first.trainer_2_name,
             "trainer_1_elo": first.trainer_1_elo,
             "trainer_2_elo": first.trainer_2_elo,
-            "is_anonymized_opponent": first.is_anonymized_opponent,
             "winner": first.winner,
             "num_turns": len(first.turns),
             "trainer_1_preview": [
@@ -372,6 +857,7 @@ class ReplayCoachAppState:
         t1_paste_text: Optional[str] = None,
         t2_ots_paste_text: Optional[str] = None,
         use_sample: bool = False,
+        my_nicknames: Optional[str | Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Pool 1..3 replays + `trainer_1` 66-SP + `trainer_2` OTS to solve exact clamped SP bounds."""
         raw_items: List[str] = []
@@ -398,60 +884,61 @@ class ReplayCoachAppState:
         if not raw_items:
             raise ValueError("Load 1 to 3 Showdown replays first before running 66-SP inference.")
 
-        # Resolve POV trainer & true wire Game #s
+        # Resolve POV trainer & true wire Game #s strictly per game
         raw_dicts = [{"filename": f"Game {i}", "raw_input": r} for i, r in enumerate(raw_items, 1)]
         g_nums_inf = assign_bo3_game_numbers(raw_dicts)
-        prelim0 = parse_showdown_replay(
-            raw_items[0],
-            pov_trainer=pov_trainer or self.pov_trainer or None,
-            game_index=g_nums_inf[0],
-            anonymize_opponent=True,
-        )
-        resolved_pov = prelim0.trainer_1_name
-
-        # Resolve trainer_1 exact 66-SP sets
-        paste1 = (t1_paste_text or "").strip()
-        if not paste1 and t1_roster_id:
-            r1 = self.ots_db.get_roster(t1_roster_id)
-            paste1 = r1["paste_text"] if r1 else ""
-        if not paste1:
-            r1_auto = self.ots_db.match_best_roster(prelim0.trainer_1_name, prelim0.trainer_1_preview)
-            paste1 = r1_auto["paste_text"] if r1_auto else ""
-        t1_sets = self.ots_db.get_parsed_sets_by_species(paste1) if paste1 else {}
-        if not t1_sets and prelim0.trainer_1_showteam_ots:
-            t1_sets = dict(prelim0.trainer_1_showteam_ots)
-
-        # Parse all 1..N replays with trainer_1 exact sets for lossless damage/speed extraction
-        parsed_replays: List[ParsedReplay] = []
-        t2_showteam_pooled: Dict[str, Any] = {}
-        for raw_txt, g_num in zip(raw_items, g_nums_inf):
-            pr = parse_showdown_replay(
-                raw_txt,
-                pov_trainer=resolved_pov,
-                trainer_1_ots_sets=t1_sets,
-                game_index=g_num,
-                anonymize_opponent=True,
+        effective_nicks = ["treces_gc"] if use_sample and not (my_nicknames or pov_trainer) else self._resolve_effective_nicknames(pov_trainer=pov_trainer, my_nicknames=my_nicknames)
+        with use_regulation(self.active_regulation):
+            prelim0 = parse_showdown_replay(
+                raw_items[0],
+                pov_nicknames=effective_nicks,
+                strict_pov=True,
+                game_index=g_nums_inf[0],
             )
-            parsed_replays.append(pr)
-            for k, v in (pr.trainer_2_showteam_ots or {}).items():
-                if k not in t2_showteam_pooled:
-                    t2_showteam_pooled[k] = v
+            # Resolve trainer_1 exact 66-SP sets
+            paste1 = (t1_paste_text or "").strip()
+            if not paste1 and t1_roster_id:
+                r1 = self.ots_db.get_roster(t1_roster_id)
+                paste1 = r1["paste_text"] if r1 else ""
+            if not paste1:
+                r1_auto = self.ots_db.match_best_roster(prelim0.trainer_1_name, prelim0.trainer_1_preview)
+                paste1 = r1_auto["paste_text"] if r1_auto else ""
+            t1_sets = self.ots_db.get_parsed_sets_by_species(paste1) if paste1 else {}
+            if not t1_sets and prelim0.trainer_1_showteam_ots:
+                t1_sets = dict(prelim0.trainer_1_showteam_ots)
 
-        # Resolve trainer_2 EV-less OTS (explicit paste overrides |showteam| if provided)
-        t2_ots_paste = (t2_ots_paste_text or "").strip()
-        if t2_ots_paste:
-            t2_ots_sets = self.ots_db.get_parsed_sets_by_species(t2_ots_paste)
-        else:
-            t2_ots_sets = t2_showteam_pooled
+            # Parse all 1..N replays with trainer_1 exact sets for lossless damage/speed extraction
+            parsed_replays: List[ParsedReplay] = []
+            t2_showteam_pooled: Dict[str, Any] = {}
+            for raw_txt, g_num in zip(raw_items, g_nums_inf):
+                pr = parse_showdown_replay(
+                    raw_txt,
+                    pov_nicknames=effective_nicks,
+                    strict_pov=True,
+                    trainer_1_ots_sets=t1_sets,
+                    game_index=g_num,
+                )
+                parsed_replays.append(pr)
+                for k, v in (pr.trainer_2_showteam_ots or {}).items():
+                    if k not in t2_showteam_pooled:
+                        t2_showteam_pooled[k] = v
 
-        inferencer = OpponentSetInferencer()
-        report = inferencer.infer_series(
-            trainer_1_sets=t1_sets,
-            trainer_2_ots_sets=t2_ots_sets,
-            replays=parsed_replays,
-            trainer_1_name=prelim0.trainer_1_name,
-            trainer_2_name=prelim0.trainer_2_name,
-        )
+            # Resolve trainer_2 EV-less OTS (explicit paste overrides |showteam| if provided)
+            t2_ots_paste = (t2_ots_paste_text or "").strip()
+            if t2_ots_paste:
+                t2_ots_sets = self.ots_db.get_parsed_sets_by_species(t2_ots_paste)
+            else:
+                t2_ots_sets = t2_showteam_pooled
+
+            inferencer = OpponentSetInferencer()
+            report = inferencer.infer_series(
+                trainer_1_sets=t1_sets,
+                trainer_2_ots_sets=t2_ots_sets,
+                replays=parsed_replays,
+                trainer_1_name=prelim0.trainer_1_name,
+                trainer_2_name=prelim0.trainer_2_name,
+                allow_closed_sheet=True,
+            )
 
         default_spreads = {
             inf.base_species: inf.default_spread.to_dict()
@@ -463,6 +950,7 @@ class ReplayCoachAppState:
 
         payload = self._enrich_inference_payload(report, override_spreads=default_spreads)
         payload["ok"] = True
+        payload["t1_missing"] = not bool(t1_sets)
         payload["t1_has_66sp"] = bool(t1_sets) and all(
             m.spread.total_sp == 66 for m in t1_sets.values()
         )
@@ -480,6 +968,7 @@ class ReplayCoachAppState:
         active_game_index: int = 0,
         t1_save_meta: Optional[Dict[str, Any]] = None,
         t2_save_meta: Optional[Dict[str, Any]] = None,
+        my_nicknames: Optional[str | Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Finalize 1..3 Bo3 replays with validated clamped 66-SP opponent spreads & load active game."""
         with self.lock:
@@ -511,151 +1000,209 @@ class ReplayCoachAppState:
 
             raw_items, _ = sort_replay_entries(raw_items)
             game_nums = assign_bo3_game_numbers(raw_items)
-
-            prelim0 = parse_showdown_replay(
-                raw_items[0]["raw_input"],
-                pov_trainer=pov_trainer or self.pov_trainer or None,
-                game_index=game_nums[0],
-                anonymize_opponent=True,
+            effective_nicks = self._resolve_effective_nicknames(
+                pov_trainer=pov_trainer,
+                my_nicknames=my_nicknames,
             )
-            resolved_pov = prelim0.trainer_1_name
 
-            # Strict backend clamp validation when user submits slider spreads for ephemeral inference!
-            finalized_t2_paste = (t2_paste_text or "").strip()
-            if t2_user_spreads is not None and self.ephemeral_t2_inference is not None:
-                ok_sp, errs_sp = self.ephemeral_t2_inference.validate_user_spreads(t2_user_spreads)
-                if not ok_sp:
-                    raise ValueError(
-                        "Invalid opponent 66-SP allocation (deterministic bounds cannot be overridden): "
-                        + " | ".join(errs_sp)
+            with use_regulation(self.active_regulation):
+                prelim0 = parse_showdown_replay(
+                    raw_items[0]["raw_input"],
+                    pov_nicknames=effective_nicks,
+                    strict_pov=True,
+                    game_index=game_nums[0],
+                )
+                resolved_pov = prelim0.trainer_1_name
+
+                # Strict backend clamp validation when user submits slider spreads for ephemeral inference!
+                finalized_t2_paste = (t2_paste_text or "").strip()
+                if t2_user_spreads is not None and self.ephemeral_t2_inference is not None:
+                    ok_sp, errs_sp = self.ephemeral_t2_inference.validate_user_spreads(t2_user_spreads)
+                    if not ok_sp:
+                        raise ValueError(
+                            "Invalid opponent 66-SP allocation (deterministic bounds cannot be overridden): "
+                            + " | ".join(errs_sp)
+                        )
+                    finalized_t2_paste = self.ephemeral_t2_inference.build_paste(
+                        override_spreads=t2_user_spreads
                     )
-                finalized_t2_paste = self.ephemeral_t2_inference.build_paste(
-                    override_spreads=t2_user_spreads
-                )
-                self.ephemeral_t2_spreads = {
-                    k: dict(v) for k, v in t2_user_spreads.items()
-                }
-                t2_roster_id = None
-            elif not finalized_t2_paste and not t2_roster_id and self.ephemeral_t2_inference is not None:
-                finalized_t2_paste = self.ephemeral_t2_inference.build_paste(
-                    override_spreads=self.ephemeral_t2_spreads or None
-                )
-
-            # Optional explicit save to DuckDB (never auto-saved!)
-            if t1_paste_text and t1_paste_text.strip() and t1_save_meta and t1_save_meta.get("save_to_db"):
-                rid1 = str(t1_save_meta.get("roster_id") or f"{prelim0.trainer_1_name.lower()}_ots").strip()
-                rid1 = re.sub(r"[^a-zA-Z0-9_-]", "_", rid1)
-                dname1 = str(t1_save_meta.get("display_name") or f"{prelim0.trainer_1_name} — Full OTS").strip()
-                self.ots_db.save_roster(
-                    rid1,
-                    dname1,
-                    prelim0.trainer_1_name,
-                    t1_paste_text,
-                    team_scope="own",
-                    archetype=str(t1_save_meta.get("archetype") or ""),
-                    regulation=str(t1_save_meta.get("regulation") or "Reg M-C"),
-                    source_type="personal",
-                )
-                t1_roster_id = rid1
-
-            if finalized_t2_paste and t2_save_meta and t2_save_meta.get("save_to_db"):
-                anon_lbl = format_showdown_opponent_label(prelim0.trainer_2_elo)
-                slug_hash = hashlib.sha1(finalized_t2_paste.encode("utf-8")).hexdigest()[:8]
-                elo_tag = f"elo{prelim0.trainer_2_elo}" if prelim0.trainer_2_elo else "unrated"
-                rid2 = str(t2_save_meta.get("roster_id") or f"showdown_{elo_tag}_{slug_hash}").strip()
-                rid2 = re.sub(r"[^a-zA-Z0-9_-]", "_", rid2)
-                dname2 = str(t2_save_meta.get("display_name") or anon_lbl).strip()
-                self.ots_db.save_roster(
-                    rid2,
-                    dname2,
-                    anon_lbl,
-                    finalized_t2_paste,
-                    team_scope="rival",
-                    archetype=str(t2_save_meta.get("archetype") or ""),
-                    regulation=str(t2_save_meta.get("regulation") or "Reg M-C"),
-                    source_type="showdown_ladder",
-                    opponent_elo=prelim0.trainer_2_elo,
-                )
-                t2_roster_id = rid2
-
-            # Resolve Trainer 1 paste
-            paste1 = ""
-            if t1_paste_text and t1_paste_text.strip() and not t1_roster_id:
-                paste1 = t1_paste_text.strip()
-                self.t1_roster_id = "inline_ots"
-            else:
-                r1 = (
-                    self.ots_db.get_roster(t1_roster_id)
-                    if t1_roster_id
-                    else self.ots_db.match_best_roster(prelim0.trainer_1_name, prelim0.trainer_1_preview)
-                )
-                paste1 = r1["paste_text"] if r1 else ""
-                self.t1_roster_id = r1["roster_id"] if r1 else None
-                if not paste1 and prelim0.trainer_1_name.lower() == "treces_gc" and DEFAULT_TRAINER_1_PASTE.exists():
-                    paste1 = DEFAULT_TRAINER_1_PASTE.read_text(encoding="utf-8")
-
-            # Resolve Trainer 2 paste
-            paste2 = ""
-            if finalized_t2_paste and not t2_roster_id:
-                paste2 = finalized_t2_paste
-                self.t2_roster_id = "inferred_ephemeral" if self.ephemeral_t2_inference is not None else "inline_ots"
-            else:
-                r2 = (
-                    self.ots_db.get_roster(t2_roster_id)
-                    if t2_roster_id
-                    else self.ots_db.match_best_roster(prelim0.trainer_2_name, prelim0.trainer_2_preview)
-                )
-                paste2 = r2["paste_text"] if r2 else ""
-                self.t2_roster_id = r2["roster_id"] if r2 else None
-                if (
-                    not paste2
-                    and (prelim0.raw_trainer_2_name.lower() == "matchagotme" or prelim0.trainer_2_name.lower() == "matchagotme")
-                    and DEFAULT_OPPONENT_PASTE.exists()
-                ):
-                    paste2 = DEFAULT_OPPONENT_PASTE.read_text(encoding="utf-8")
-
-            t1_sets = self.ots_db.get_parsed_sets_by_species(paste1) if paste1 else {}
-            t2_sets = self.ots_db.get_parsed_sets_by_species(paste2) if paste2 else {}
-
-            # Parse every game in the bundle with exact finalized sets & preserved wire Game #
-            new_bo3: List[Dict[str, Any]] = []
-            for it, g_num in zip(raw_items, game_nums):
-                pr = parse_showdown_replay(
-                    it["raw_input"],
-                    pov_trainer=resolved_pov,
-                    trainer_1_ots_sets=t1_sets,
-                    trainer_2_ots_sets=t2_sets,
-                    game_index=g_num,
-                    anonymize_opponent=True,
-                )
-                is_win = bool(pr.winner and pr.winner.lower() == pr.trainer_1_name.lower())
-                new_bo3.append(
-                    {
-                        "game_index": g_num,
-                        "wire_game_number": pr.wire_game_number,
-                        "filename": it["filename"],
-                        "raw_input": it["raw_input"],
-                        "replay_id": pr.replay_id,
-                        "format_name": pr.format_name,
-                        "winner": pr.winner,
-                        "is_t1_win": is_win,
-                        "num_turns": len(pr.turns),
-                        "has_showteam": bool(pr.trainer_2_showteam_ots),
-                        "trainer_1_elo": pr.trainer_1_elo,
-                        "trainer_2_elo": pr.trainer_2_elo,
-                        "parsed": pr,
+                    self.ephemeral_t2_spreads = {
+                        k: dict(v) for k, v in t2_user_spreads.items()
                     }
-                )
+                    t2_roster_id = None
+                elif not finalized_t2_paste and not t2_roster_id and self.ephemeral_t2_inference is not None:
+                    finalized_t2_paste = self.ephemeral_t2_inference.build_paste(
+                        override_spreads=self.ephemeral_t2_spreads or None
+                    )
 
-            self.bo3_games = new_bo3
-            sel_idx = max(0, min(len(new_bo3) - 1, int(active_game_index)))
-            self.active_game_index = sel_idx
-            self.raw_replay_html = new_bo3[sel_idx]["raw_input"]
-            self.pov_trainer = resolved_pov
-            self.t1_paste_text = paste1
-            self.t2_paste_text = paste2
-            self.replay = new_bo3[sel_idx]["parsed"]
-            return self.get_state_summary_unlocked()
+                # Optional explicit save to DuckDB (never auto-saved!)
+                if t1_paste_text and t1_paste_text.strip() and t1_save_meta and t1_save_meta.get("save_to_db"):
+                    rid1 = str(t1_save_meta.get("roster_id") or f"{prelim0.trainer_1_name.lower()}_ots").strip()
+                    rid1 = re.sub(r"[^a-zA-Z0-9_-]", "_", rid1)
+                    dname1 = str(t1_save_meta.get("display_name") or f"{prelim0.trainer_1_name} — Full OTS").strip()
+                    self.ots_db.save_roster(
+                        rid1,
+                        dname1,
+                        prelim0.trainer_1_name,
+                        t1_paste_text,
+                        team_scope="own",
+                        archetype=str(t1_save_meta.get("archetype") or ""),
+                        regulation=str(
+                            t1_save_meta.get("regulation")
+                            or ("Reg M-D" if self.active_regulation == "reg_md" else "Reg M-C")
+                        ),
+                        source_type="personal",
+                    )
+                    t1_roster_id = rid1
+
+                if finalized_t2_paste and t2_save_meta and t2_save_meta.get("save_to_db"):
+                    opp_name = str(prelim0.trainer_2_name or "opponent").strip() or "opponent"
+                    slug_hash = hashlib.sha1(finalized_t2_paste.encode("utf-8")).hexdigest()[:8]
+                    elo_tag = f"elo{prelim0.trainer_2_elo}" if prelim0.trainer_2_elo else "unrated"
+                    rid2 = str(t2_save_meta.get("roster_id") or f"showdown_{elo_tag}_{slug_hash}").strip()
+                    rid2 = re.sub(r"[^a-zA-Z0-9_-]", "_", rid2)
+                    dname2 = str(t2_save_meta.get("display_name") or f"{opp_name} — Solved 66-SP").strip()
+                    self.ots_db.save_roster(
+                        rid2,
+                        dname2,
+                        opp_name,
+                        finalized_t2_paste,
+                        team_scope="rival",
+                        archetype=str(t2_save_meta.get("archetype") or ""),
+                        regulation=str(
+                            t2_save_meta.get("regulation")
+                            or ("Reg M-D" if self.active_regulation == "reg_md" else "Reg M-C")
+                        ),
+                        source_type="showdown_ladder",
+                        opponent_elo=prelim0.trainer_2_elo,
+                    )
+                    t2_roster_id = rid2
+
+                # Resolve Trainer 1 paste
+                paste1 = ""
+                if t1_paste_text and t1_paste_text.strip() and not t1_roster_id:
+                    paste1 = t1_paste_text.strip()
+                    self.t1_roster_id = "inline_ots"
+                else:
+                    r1 = (
+                        self.ots_db.get_roster(t1_roster_id)
+                        if t1_roster_id
+                        else self.ots_db.match_best_roster(prelim0.trainer_1_name, prelim0.trainer_1_preview)
+                    )
+                    paste1 = r1["paste_text"] if r1 else ""
+                    self.t1_roster_id = r1["roster_id"] if r1 else None
+                    if not paste1 and prelim0.trainer_1_name.lower() == "treces_gc" and DEFAULT_TRAINER_1_PASTE.exists():
+                        paste1 = DEFAULT_TRAINER_1_PASTE.read_text(encoding="utf-8")
+
+                # Resolve Trainer 2 paste
+                paste2 = ""
+                if finalized_t2_paste and not t2_roster_id:
+                    paste2 = finalized_t2_paste
+                    self.t2_roster_id = "inferred_ephemeral" if self.ephemeral_t2_inference is not None else "inline_ots"
+                else:
+                    r2 = (
+                        self.ots_db.get_roster(t2_roster_id)
+                        if t2_roster_id
+                        else self.ots_db.match_best_roster(prelim0.trainer_2_name, prelim0.trainer_2_preview)
+                    )
+                    paste2 = r2["paste_text"] if r2 else ""
+                    self.t2_roster_id = r2["roster_id"] if r2 else None
+                    if (
+                        not paste2
+                        and (prelim0.raw_trainer_2_name.lower() == "matchagotme" or prelim0.trainer_2_name.lower() == "matchagotme")
+                        and DEFAULT_OPPONENT_PASTE.exists()
+                    ):
+                        paste2 = DEFAULT_OPPONENT_PASTE.read_text(encoding="utf-8")
+
+                t1_sets = self.ots_db.get_parsed_sets_by_species(paste1) if paste1 else {}
+                if not t1_sets and prelim0.trainer_1_showteam_ots:
+                    t1_sets = dict(prelim0.trainer_1_showteam_ots)
+                    if not paste1:
+                        paste1 = format_evless_ots_paste(list(prelim0.trainer_1_showteam_ots.values()))
+                if not t1_sets:
+                    raise MissingTrainer1TeamError(
+                        "Your team (trainer_1) is required for Closed-Sheet analysis. "
+                        "Select a saved Team DB roster or paste your exact 66-SP Showdown team."
+                    )
+
+                t2_sets = self.ots_db.get_parsed_sets_by_species(paste2) if paste2 else {}
+                if not t2_sets:
+                    # Auto-synthesize legal closed-sheet (or |showteam|) opponent sets + 66-SP defaults
+                    prelim_replays_t2: List[ParsedReplay] = []
+                    t2_showteam_pooled: Dict[str, Any] = {}
+                    for it, g_num in zip(raw_items, game_nums):
+                        pr_pre = parse_showdown_replay(
+                            it["raw_input"],
+                            pov_nicknames=effective_nicks,
+                            strict_pov=True,
+                            trainer_1_ots_sets=t1_sets,
+                            game_index=g_num,
+                        )
+                        prelim_replays_t2.append(pr_pre)
+                        for k, v in (pr_pre.trainer_2_showteam_ots or {}).items():
+                            if k not in t2_showteam_pooled:
+                                t2_showteam_pooled[k] = v
+                    auto_report = OpponentSetInferencer().infer_series(
+                        trainer_1_sets=t1_sets,
+                        trainer_2_ots_sets=t2_showteam_pooled,
+                        replays=prelim_replays_t2,
+                        trainer_1_name=prelim0.trainer_1_name,
+                        trainer_2_name=prelim0.trainer_2_name,
+                        allow_closed_sheet=True,
+                    )
+                    auto_spreads = {
+                        inf.base_species: inf.default_spread.to_dict()
+                        for inf in auto_report.pokemon_inferences.values()
+                    }
+                    self.ephemeral_t2_inference = auto_report
+                    self.ephemeral_t2_spreads = auto_spreads
+                    paste2 = auto_report.build_paste(override_spreads=auto_spreads)
+                    t2_sets = dict(auto_report.primary_sets)
+                    self.t2_roster_id = (
+                        "inferred_closed_sheet"
+                        if auto_report.closed_sheet_inferred
+                        else "inferred_ephemeral"
+                    )
+
+                # Parse every game independently with strict fail-closed POV & exact finalized sets
+                new_bo3: List[Dict[str, Any]] = []
+                for it, g_num in zip(raw_items, game_nums):
+                    pr = parse_showdown_replay(
+                        it["raw_input"],
+                        pov_nicknames=effective_nicks,
+                        strict_pov=True,
+                        trainer_1_ots_sets=t1_sets,
+                        trainer_2_ots_sets=t2_sets,
+                        game_index=g_num,
+                    )
+                    is_win = bool(pr.winner and pr.winner.lower() == pr.trainer_1_name.lower())
+                    new_bo3.append(
+                        {
+                            "game_index": g_num,
+                            "wire_game_number": pr.wire_game_number,
+                            "filename": it["filename"],
+                            "raw_input": it["raw_input"],
+                            "replay_id": pr.replay_id,
+                            "format_name": pr.format_name,
+                            "winner": pr.winner,
+                            "is_t1_win": is_win,
+                            "num_turns": len(pr.turns),
+                            "has_showteam": bool(pr.trainer_2_showteam_ots),
+                            "trainer_1_elo": pr.trainer_1_elo,
+                            "trainer_2_elo": pr.trainer_2_elo,
+                            "parsed": pr,
+                        }
+                    )
+
+                self.bo3_games = new_bo3
+                sel_idx = max(0, min(len(new_bo3) - 1, int(active_game_index)))
+                self.active_game_index = sel_idx
+                self.raw_replay_html = new_bo3[sel_idx]["raw_input"]
+                self.pov_trainer = resolved_pov
+                self.t1_paste_text = paste1
+                self.t2_paste_text = paste2
+                self.replay = new_bo3[sel_idx]["parsed"]
+                return self.get_state_summary_unlocked()
 
     def select_bo3_game(self, game_index: int) -> Dict[str, Any]:
         """Switch active game tab (`0..N-1`) inside the currently loaded Bo3 bundle."""
@@ -761,19 +1308,20 @@ class ReplayCoachAppState:
         }
 
     def get_telemetry_session_summary(self, team_folder: Optional[str] = None) -> Dict[str, Any]:
-        """Aggregate Bo3 / tournament session analytics from `data/telemetry/<team>/battles_telemetry.csv`."""
+        """Aggregate turn-by-turn Bo3 / tournament session analytics from DuckDB `telemetry_turns` & CSVs."""
         teams = self.list_telemetry_teams()
         req_team = (team_folder or "").strip() or "all"
 
+        t_root = self._get_telemetry_root()
         csv_paths: List[Tuple[str, Path]] = []
         if req_team.lower() == "all":
             for tf in teams:
-                p = TELEMETRY_ROOT / tf / "battles_telemetry.csv"
+                p = t_root / tf / "battles_telemetry.csv"
                 if p.exists() and p.stat().st_size > 0:
                     csv_paths.append((tf, p))
         else:
-            clean_tf = re.sub(r"[^a-zA-Z0-9_-]", "_", req_team)
-            p = TELEMETRY_ROOT / clean_tf / "battles_telemetry.csv"
+            clean_tf = self._normalize_team_folder_slug(req_team)
+            p = t_root / clean_tf / "battles_telemetry.csv"
             if p.exists() and p.stat().st_size > 0:
                 csv_paths.append((clean_tf, p))
 
@@ -784,10 +1332,14 @@ class ReplayCoachAppState:
         total_turns = 0
         total_variance_events = 0
 
-        def _detect_badge(comment_str: str) -> Optional[str]:
+        def _detect_badge(comment_str: str, verdict_key: str = "") -> Optional[str]:
+            vk = (verdict_key or "").strip().lower()
+            if vk in badge_totals:
+                return vk
             c = comment_str or ""
-            if "[?? " in c or "[??]" in c:
-                return "strict_dominated"
+            if "[?? " in c or "[??]" in c or "blunder" in vk or "domina" in c.lower():
+                if "[?? " in c or "[??]" in c:
+                    return "strict_dominated"
             if "[?! " in c or "[?!]" in c:
                 return "inaccuracy"
             if "[? " in c or "[?]" in c:
@@ -806,6 +1358,24 @@ class ReplayCoachAppState:
             "strict_dominated": 20.0,
         }
 
+        merged_rows: List[Tuple[str, Dict[str, Any]]] = []
+        seen_turn_keys: set[Tuple[str, str, int, int]] = set()
+        try:
+            db_rows = self.ots_db.list_telemetry_turn_rows(team_folder=req_team)
+        except Exception:
+            db_rows = []
+        for row in db_rows:
+            tf_name = str(row.get("team_folder") or "default")
+            mid = str(row.get("match_id") or "").strip()
+            if not mid:
+                continue
+            g_num = int(row.get("game_number") or 1)
+            t_num = int(row.get("turn") or 0)
+            tk = (tf_name, mid, g_num, t_num)
+            if tk not in seen_turn_keys:
+                seen_turn_keys.add(tk)
+                merged_rows.append((tf_name, row))
+
         for tf_name, cpath in csv_paths:
             with open(cpath, mode="r", newline="", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
@@ -813,60 +1383,83 @@ class ReplayCoachAppState:
                     mid = (row.get("match_id") or "").strip()
                     if not mid:
                         continue
-                    key = f"{tf_name}:{mid}"
-                    if key not in matches_by_id:
-                        t1_name = (row.get("trainer_1") or "trainer_1").strip()
-                        t2_name = (row.get("trainer_2") or "trainer_2").strip()
-                        winner = (row.get("winner") or "Unknown").strip()
-                        is_win = bool(winner and winner.lower() == t1_name.lower())
-                        matches_by_id[key] = {
-                            "match_id": mid,
-                            "team_folder": tf_name,
-                            "timestamp": (row.get("timestamp") or "").strip(),
-                            "trainer_1": t1_name,
-                            "trainer_2": t2_name,
-                            "winner": winner,
-                            "is_win": is_win,
-                            "turns": 0,
-                            "lead_pair": "",
-                            "variance_events": 0,
-                            "badge_counts": {k: 0 for k in badge_totals},
-                            "_acc_scores": [],
-                        }
-                    m = matches_by_id[key]
-                    m["turns"] += 1
-                    total_turns += 1
+                    g_num = int(float(row.get("game_number") or 1))
+                    t_num = int(float(row.get("turn") or 0))
+                    tk = (tf_name, mid, g_num, t_num)
+                    if tk in seen_turn_keys:
+                        continue
+                    seen_turn_keys.add(tk)
+                    merged_rows.append((tf_name, row))
 
-                    try:
-                        turn_num = int(float(row.get("turn") or 0))
-                    except ValueError:
-                        turn_num = 0
+        for tf_name, row in merged_rows:
+            mid = str(row.get("match_id") or "").strip()
+            g_num = int(float(row.get("game_number") or 1))
+            key = f"{tf_name}:{mid}:G{g_num}"
+            if key not in matches_by_id:
+                t1_name = str(row.get("trainer_1") or "trainer_1").strip()
+                t2_name = str(row.get("trainer_2") or "trainer_2").strip()
+                winner = str(row.get("winner") or "Unknown").strip()
+                is_win = bool(winner and winner.lower() == t1_name.lower())
+                matches_by_id[key] = {
+                    "match_id": mid,
+                    "game_number": g_num,
+                    "regulation": str(row.get("regulation") or "reg_md"),
+                    "team_folder": tf_name,
+                    "timestamp": str(row.get("timestamp") or "").strip(),
+                    "trainer_1": t1_name,
+                    "trainer_2": t2_name,
+                    "trainer_1_elo": str(row.get("trainer_1_elo") or ""),
+                    "trainer_2_elo": str(row.get("trainer_2_elo") or ""),
+                    "winner": winner,
+                    "is_win": is_win,
+                    "turns": 0,
+                    "ai_commented_turns": 0,
+                    "lead_pair": "",
+                    "variance_events": 0,
+                    "badge_counts": {k: 0 for k in badge_totals},
+                    "_regrets": [],
+                    "_acc_scores": [],
+                }
+            m = matches_by_id[key]
+            m["turns"] += 1
+            total_turns += 1
+            if str(row.get("llm_model") or "").strip():
+                m["ai_commented_turns"] += 1
+            try:
+                m["_regrets"].append(float(row.get("nash_regret") or 0.0))
+            except (TypeError, ValueError):
+                pass
 
-                    if turn_num == 1 and not m["lead_pair"]:
-                        a1 = (row.get("trainer_1_active_1") or "").strip()
-                        a2 = (row.get("trainer_1_active_2") or "").strip()
-                        pair_mons = sorted([x for x in (a1, a2) if x and x != "None"])
-                        if pair_mons:
-                            m["lead_pair"] = " + ".join(pair_mons)
+            try:
+                turn_num = int(float(row.get("turn") or 0))
+            except ValueError:
+                turn_num = 0
 
-                    ve = (row.get("variance_events") or "").strip()
-                    if ve and ve.lower() != "none":
-                        v_cnt = len([x for x in ve.split(";") if x.strip()])
-                        m["variance_events"] += v_cnt
-                        total_variance_events += v_cnt
+            if turn_num == 1 and not m["lead_pair"]:
+                a1 = str(row.get("trainer_1_active_1") or "").strip()
+                a2 = str(row.get("trainer_1_active_2") or "").strip()
+                pair_mons = sorted([x for x in (a1, a2) if x and x != "None"])
+                if pair_mons:
+                    m["lead_pair"] = " + ".join(pair_mons)
 
-                    b_key = _detect_badge(row.get("comment") or "")
-                    if b_key:
-                        m["badge_counts"][b_key] += 1
-                        badge_totals[b_key] += 1
-                        m["_acc_scores"].append(badge_acc_weights[b_key])
-                        if b_key in ("inaccuracy", "weak_dominated", "strict_dominated"):
-                            if turn_num <= 1:
-                                mistakes_by_phase["lead"] += 1
-                            elif turn_num <= 4:
-                                mistakes_by_phase["midgame"] += 1
-                            else:
-                                mistakes_by_phase["endgame"] += 1
+            ve = str(row.get("variance_events") or "").strip()
+            if ve and ve.lower() != "none":
+                v_cnt = len([x for x in ve.split(";") if x.strip()])
+                m["variance_events"] += v_cnt
+                total_variance_events += v_cnt
+
+            b_key = _detect_badge(str(row.get("comment") or ""), str(row.get("verdict_key") or ""))
+            if b_key:
+                m["badge_counts"][b_key] += 1
+                badge_totals[b_key] += 1
+                m["_acc_scores"].append(badge_acc_weights[b_key])
+                if b_key in ("inaccuracy", "weak_dominated", "strict_dominated"):
+                    if turn_num <= 1:
+                        mistakes_by_phase["lead"] += 1
+                    elif turn_num <= 4:
+                        mistakes_by_phase["midgame"] += 1
+                    else:
+                        mistakes_by_phase["endgame"] += 1
 
         matches_list: List[Dict[str, Any]] = []
         wins = 0
@@ -875,6 +1468,8 @@ class ReplayCoachAppState:
 
         for m in sorted(matches_by_id.values(), key=lambda x: (x["timestamp"], x["match_id"])):
             scores = m.pop("_acc_scores")
+            regrets = m.pop("_regrets", [])
+            m["avg_regret"] = round(sum(regrets) / len(regrets), 3) if regrets else 0.0
             acc = round(sum(scores) / len(scores), 1) if scores else None
             m["accuracy_pct"] = acc
             if acc is not None:
@@ -912,6 +1507,7 @@ class ReplayCoachAppState:
             "ok": True,
             "team_folder": req_team,
             "teams": teams,
+            "team_db_entries": self.get_team_db_telemetry_status(),
             "total_matches": total_matches,
             "wins": wins,
             "losses": losses,
@@ -925,6 +1521,447 @@ class ReplayCoachAppState:
             "matches": list(reversed(matches_list)),
         }
 
+    def _collect_merged_telemetry_rows(
+        self,
+        team_folder: Optional[str] = None,
+        match_id: Optional[str] = None,
+        game_number: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return deduplicated turn-by-turn telemetry rows merged across DuckDB and CSVs."""
+        req_team = (team_folder or "").strip() or "all"
+        target_mid = str(match_id or "").strip()
+        target_g = int(game_number) if game_number is not None and int(game_number) > 0 else None
+
+        rows_out: List[Dict[str, Any]] = []
+        seen: set[Tuple[str, str, int, int]] = set()
+        try:
+            db_rows = self.ots_db.list_telemetry_turn_rows(team_folder=req_team)
+        except Exception:
+            db_rows = []
+        for row in db_rows:
+            mid = str(row.get("match_id") or "").strip()
+            if not mid or (target_mid and mid != target_mid):
+                continue
+            g_num = int(row.get("game_number") or 1)
+            if target_g is not None and g_num != target_g:
+                continue
+            t_num = int(row.get("turn") or 0)
+            tf_name = str(row.get("team_folder") or "default")
+            tk = (tf_name, mid, g_num, t_num)
+            if tk not in seen:
+                seen.add(tk)
+                rows_out.append(dict(row))
+
+        teams = self.list_telemetry_teams()
+        t_root = self._get_telemetry_root()
+        csv_targets: List[Tuple[str, Path]] = []
+        if req_team.lower() == "all":
+            for tf in teams:
+                p = t_root / tf / "battles_telemetry.csv"
+                if p.is_file() and p.stat().st_size > 0:
+                    csv_targets.append((tf, p))
+        else:
+            clean_tf = self._normalize_team_folder_slug(req_team)
+            p = t_root / clean_tf / "battles_telemetry.csv"
+            if p.is_file() and p.stat().st_size > 0:
+                csv_targets.append((clean_tf, p))
+
+        for tf_name, cpath in csv_targets:
+            with open(cpath, mode="r", newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    mid = str(row.get("match_id") or "").strip()
+                    if not mid or (target_mid and mid != target_mid):
+                        continue
+                    g_num = int(float(row.get("game_number") or 1))
+                    if target_g is not None and g_num != target_g:
+                        continue
+                    t_num = int(float(row.get("turn") or 0))
+                    tk = (tf_name, mid, g_num, t_num)
+                    if tk in seen:
+                        continue
+                    seen.add(tk)
+                    normed = _normalize_csv_row(row)
+                    normed["team_folder"] = tf_name
+                    rows_out.append(normed)
+
+        rows_out.sort(key=lambda r: (str(r.get("timestamp") or ""), int(float(r.get("game_number") or 1)), int(float(r.get("turn") or 0))))
+        return rows_out
+
+    def get_match_telemetry_turns(
+        self,
+        match_id: str,
+        team_folder: Optional[str] = None,
+        game_number: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Return ordered `1 row = 1 turn` telemetry records + AI commentary for a saved match."""
+        mid = str(match_id or "").strip()
+        if not mid:
+            raise ValueError("Provide a valid `match_id`.")
+        rows = self._collect_merged_telemetry_rows(
+            team_folder=team_folder,
+            match_id=mid,
+            game_number=game_number,
+        )
+        head = rows[0] if rows else {}
+        ai_cnt = sum(1 for r in rows if str(r.get("llm_model") or "").strip())
+        return {
+            "ok": True,
+            "match_id": mid,
+            "team_folder": str(head.get("team_folder") or team_folder or "all"),
+            "game_number": int(float(head.get("game_number") or game_number or 1)) if rows else int(game_number or 1),
+            "regulation": str(head.get("regulation") or "reg_md"),
+            "trainer_1": str(head.get("trainer_1") or "trainer_1"),
+            "trainer_2": str(head.get("trainer_2") or "trainer_2"),
+            "trainer_1_elo": str(head.get("trainer_1_elo") or ""),
+            "trainer_2_elo": str(head.get("trainer_2_elo") or ""),
+            "winner": str(head.get("winner") or "Unknown"),
+            "total_turns": len(rows),
+            "ai_commented_count": ai_cnt,
+            "turns": rows,
+        }
+
+    def comment_saved_telemetry_match_llm(
+        self,
+        match_id: str,
+        team_folder: Optional[str] = None,
+        game_number: int = 1,
+        turn_number: Optional[int] = None,
+        lang: str = "es",
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+        allow_fallback: bool = True,
+    ) -> Dict[str, Any]:
+        """Generate or regenerate skill-grounded AI insights for any saved match in DuckDB telemetry."""
+        from engine.telemetry import batch_update_comments
+
+        mid = str(match_id or "").strip()
+        if not mid:
+            raise ValueError("Provide a valid `match_id`.")
+        g_num = int(game_number or 1)
+        rows = self._collect_merged_telemetry_rows(
+            team_folder=team_folder,
+            match_id=mid,
+            game_number=g_num,
+        )
+        if not rows:
+            raise ValueError(f"No telemetry turns found for match '{mid}' (Game {g_num}).")
+        if turn_number is not None and int(turn_number) > 0:
+            rows = [r for r in rows if int(float(r.get("turn") or 0)) == int(turn_number)]
+            if not rows:
+                raise ValueError(f"Turn {turn_number} not found in match '{mid}'.")
+
+        saved_analyses = self.ots_db.get_bo3_turn_analyses_map(mid, game_number=g_num)
+        eff_url = (str(base_url).strip() if base_url is not None else self.llm_endpoint) or None
+        eff_model = (str(model).strip() if model is not None else self.llm_model) or None
+        release_gpu_vram_before_llm()
+
+        comments_by_turn: Dict[int, str] = {}
+        results: List[Dict[str, Any]] = []
+        source_counts = {"local_llm": 0, "deterministic_fallback": 0}
+        used_model = ""
+        reg_val = str(rows[0].get("regulation") or self.active_regulation or "reg_md")
+
+        for r in rows:
+            t_num = int(float(r.get("turn") or 1))
+            base_payload = saved_analyses.get((g_num, t_num))
+            if not base_payload:
+                top_desc = str(r.get("top_nash_action") or r.get("trainer_1_moves") or "Optimal line")
+                base_payload = {
+                    "turn": t_num,
+                    "verdict_key": str(r.get("verdict_key") or "good"),
+                    "nash_value": float(r.get("nash_value") or 0.0),
+                    "qre_value": float(r.get("qre_value") or 0.0),
+                    "field": {
+                        "weather": None if str(r.get("weather") or "Clear") == "Clear" else r.get("weather"),
+                        "terrain": None if str(r.get("terrain") or "None") == "None" else r.get("terrain"),
+                    },
+                    "actual_action": {
+                        "desc": str(r.get("trainer_1_moves") or ""),
+                        "opp_actual_desc": str(r.get("trainer_2_moves") or ""),
+                        "risk_ev": float(r.get("actual_ev") or 0.0),
+                        "cvar10": float(r.get("cvar_10") or 0.0),
+                        "nash_regret": float(r.get("nash_regret") or 0.0),
+                        "nash_pct": float(r.get("nash_pct") or 0.0),
+                        "strict_dominated_by": str(r.get("strict_dominated_by") or "") or None,
+                    },
+                    "top_actions": [
+                        {
+                            "desc": top_desc,
+                            "risk_ev": float(r.get("nash_value") or 0.0),
+                            "nash_pct": float(r.get("nash_pct") or 0.0),
+                        }
+                    ],
+                    "telemetry_tags": [{"tag": tok} for tok in str(r.get("telemetry_tags") or "").split() if tok],
+                    "luck_vs_skill": {
+                        "decision_skill_delta": float(r.get("skill_delta") or 0.0),
+                        "rng_downside_exposure": float(r.get("luck_delta") or 0.0),
+                    },
+                }
+
+            res = comment_turn_with_local_llm(
+                base_payload,
+                base_url=eff_url,
+                model=eff_model,
+                lang=lang,
+                allow_fallback=allow_fallback,
+                regulation=reg_val,
+            )
+            comments_by_turn[t_num] = str(res["comment"])
+            src = str(res["source"])
+            source_counts[src] = source_counts.get(src, 0) + 1
+            if res.get("model"):
+                used_model = str(res["model"])
+            results.append(res)
+            try:
+                self.ots_db.update_bo3_turn_llm_comment(
+                    session_id=mid,
+                    game_number=g_num,
+                    turn_number=t_num,
+                    comment=str(res["comment"]),
+                    model=str(res.get("model") or ""),
+                )
+            except Exception:
+                pass
+
+        if comments_by_turn:
+            self.ots_db.update_telemetry_turn_comments(
+                match_id=mid,
+                comments_by_turn=comments_by_turn,
+                game_number=g_num,
+                llm_model=used_model,
+            )
+            tf_name = str(rows[0].get("team_folder") or team_folder or "").strip()
+            if tf_name and tf_name.lower() != "all":
+                csv_path = TELEMETRY_ROOT / re.sub(r"[^a-zA-Z0-9_-]", "_", tf_name) / "battles_telemetry.csv"
+                if csv_path.is_file():
+                    try:
+                        batch_update_comments(csv_path, mid, comments_by_turn, llm_model=used_model)
+                    except Exception:
+                        pass
+
+        return {
+            "ok": True,
+            "match_id": mid,
+            "game_number": g_num,
+            "turns_commented": len(results),
+            "model": used_model,
+            "source_counts": source_counts,
+            "comments_by_turn": {str(k): v for k, v in comments_by_turn.items()},
+            "results": results,
+        }
+
+    def export_telemetry_csv_bytes(
+        self,
+        team_folder: Optional[str] = None,
+        match_id: Optional[str] = None,
+    ) -> Tuple[bytes, str]:
+        """Export 40-column 1-row-per-turn UTF-8 CSV directly from DuckDB `telemetry_turns`."""
+        rows = self._collect_merged_telemetry_rows(team_folder=team_folder, match_id=match_id)
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        for r in rows:
+            writer.writerow(_normalize_csv_row(r))
+        slug_parts = [p for p in (team_folder or "all", match_id or "") if p and str(p).strip()]
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", "_".join(slug_parts)).strip("_") or "all"
+        return buf.getvalue().encode("utf-8-sig"), f"CoachPorygon_Telemetry_{slug}.csv"
+
+    def _build_turn_telemetry_records(
+        self,
+        rep: ParsedReplay,
+        turn_results: Mapping[Any, Dict[str, Any]],
+        lang: str = "es",
+        style: str = "vgc",
+        only_analyzed: bool = False,
+    ) -> List[TurnTelemetryRecord]:
+        """Construct rich `TurnTelemetryRecord` entries (strictly 1 record = 1 battle turn)."""
+        match_id = _generate_match_id(rep.raw_log_text or rep.replay_id)
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        profile_key = (
+            f"{'en' if str(lang).lower().startswith('en') else 'es'}_"
+            f"{'scientific' if str(style).lower() == 'scientific' else 'vgc'}"
+        )
+        g_num = int(getattr(rep, "wire_game_number", 0) or getattr(rep, "game_index", 1) or 1)
+        reg_id = str(getattr(self, "active_regulation", "reg_md") or "reg_md")
+        t1_elo = str(getattr(rep, "trainer_1_elo", None) or "")
+        t2_elo = str(getattr(rep, "trainer_2_elo", None) or "")
+
+        records: List[TurnTelemetryRecord] = []
+        for idx, snap in enumerate(rep.turns):
+            t_num = snap.turn_number
+            tr = turn_results.get(t_num) or turn_results.get(str(t_num)) or {}
+            if only_analyzed and not tr:
+                continue
+            act = tr.get("actual_action") or {}
+            com_vars = tr.get("commentary_variants") or {}
+            com = com_vars.get(profile_key) or tr.get("commentary") or {}
+            ls = tr.get("luck_vs_skill") or {}
+
+            b_t1 = snap.battle_state.trainer_1.active_slots
+            b_t2 = snap.battle_state.trainer_2.active_slots
+            t1_a1 = b_t1[0] if len(b_t1) > 0 and b_t1[0] else "None"
+            t1_a2 = b_t1[1] if len(b_t1) > 1 and b_t1[1] else "None"
+            t2_a1 = b_t2[0] if len(b_t2) > 0 and b_t2[0] else "None"
+            t2_a2 = b_t2[1] if len(b_t2) > 1 and b_t2[1] else "None"
+
+            t1_moves_str = act.get("desc") or " | ".join(
+                x.move_name or x.switch_to_species or x.kind
+                for x in (snap.trainer_1_slot_a_action, snap.trainer_1_slot_b_action)
+                if x is not None
+            )
+            t2_moves_str = act.get("opp_actual_desc") or " | ".join(
+                x.move_name or x.switch_to_species or x.kind
+                for x in (snap.trainer_2_slot_a_action, snap.trainer_2_slot_b_action)
+                if x is not None
+            )
+
+            next_snap = rep.turns[idx + 1] if idx + 1 < len(rep.turns) else None
+            dmg_to_t2 = 0.0
+            dmg_to_t1 = 0.0
+            if next_snap is not None:
+                for sp, m_before in snap.battle_state.trainer_2.pokemon_sets.items():
+                    m_after = next_snap.battle_state.trainer_2.get_pokemon(sp)
+                    if m_after is not None and m_before.current_hp_pct > m_after.current_hp_pct:
+                        dmg_to_t2 += round(m_before.current_hp_pct - m_after.current_hp_pct, 1)
+                for sp, m_before in snap.battle_state.trainer_1.pokemon_sets.items():
+                    m_after = next_snap.battle_state.trainer_1.get_pokemon(sp)
+                    if m_after is not None and m_before.current_hp_pct > m_after.current_hp_pct:
+                        dmg_to_t1 += round(m_before.current_hp_pct - m_after.current_hp_pct, 1)
+
+            faints_list = [f"{f.get('trainer')}:{f.get('species')}" for f in (snap.events.faints or [])]
+            var_items: List[str] = []
+            for c in snap.events.crits or []:
+                var_items.append(f"Crit on {c.get('target_species')}")
+            for fl in snap.events.flinches or []:
+                var_items.append(f"Flinch on {fl.get('species')}")
+            for ms in snap.events.misses or []:
+                var_items.append(f"Miss {ms.get('move')}")
+
+            fc_items: List[str] = []
+            if snap.trick_room_turns > 0:
+                fc_items.append(f"Trick Room ({snap.trick_room_turns}t)")
+            if snap.trainer_1_tailwind_turns > 0:
+                fc_items.append(f"T1 Tailwind ({snap.trainer_1_tailwind_turns}t)")
+            if snap.trainer_2_tailwind_turns > 0:
+                fc_items.append(f"T2 Tailwind ({snap.trainer_2_tailwind_turns}t)")
+
+            tags: List[str] = []
+            if t_num == 1:
+                tags.append("[LEAD_EVAL]")
+            if snap.events.megas:
+                tags.append("[MEGA_DECISION]")
+            if var_items:
+                tags.append("[VARIANCE_AUDIT]")
+            for tt in tr.get("telemetry_tags") or []:
+                t_val = str(tt.get("tag") or "")
+                if t_val in CANONICAL_TELEMETRY_TAGS and t_val not in tags:
+                    tags.append(t_val)
+            if "[NASH_REGRET]" not in tags:
+                tags.append("[NASH_REGRET]")
+
+            sym = com.get("symbol", "")
+            bdg = com.get("badge", "")
+            hdl = com.get("headline", "")
+            top_list = tr.get("top_actions") or []
+            best_line = str(top_list[0].get("desc", "") if top_list else "")
+            is_closed_sheet_bo1 = (
+                not bool(getattr(rep, "trainer_2_showteam_ots", None))
+                and len(self.bo3_games) <= 1
+            )
+            comment_str = " ".join(tags)
+            if is_closed_sheet_bo1:
+                comment_str = f"[CLOSED_SHEET_BO1] {comment_str}".strip()
+            if bdg or hdl:
+                comment_str += f" [{sym} {bdg}] {hdl}"
+            if best_line and float(act.get("nash_regret", 0.0) or 0.0) > 0.03:
+                comment_str += f" | Optimal: {best_line}"
+
+            dom_by = str((act.get("strict_dominated_by") or {}).get("desc") or "")
+            records.append(
+                TurnTelemetryRecord(
+                    match_id=match_id,
+                    timestamp=now_str,
+                    turn=int(t_num),
+                    trainer_1=rep.trainer_1_name,
+                    trainer_2=rep.trainer_2_name,
+                    trainer_1_active_1=t1_a1,
+                    trainer_1_active_2=t1_a2,
+                    trainer_2_active_1=t2_a1,
+                    trainer_2_active_2=t2_a2,
+                    trainer_1_moves=t1_moves_str,
+                    trainer_2_moves=t2_moves_str,
+                    damage_dealt_to_trainer_2=round(dmg_to_t2, 1),
+                    damage_dealt_to_trainer_1=round(dmg_to_t1, 1),
+                    faints_this_turn="; ".join(faints_list) if faints_list else "None",
+                    variance_events="; ".join(var_items) if var_items else "None",
+                    weather=snap.weather or "Clear",
+                    terrain=snap.terrain or "None",
+                    field_conditions="; ".join(fc_items) if fc_items else "None",
+                    winner=rep.winner or "Unknown",
+                    comment=comment_str.strip(),
+                    regulation=reg_id,
+                    format_name=str(getattr(rep, "format_name", "") or ""),
+                    game_number=g_num,
+                    replay_id=str(getattr(rep, "replay_id", "") or ""),
+                    trainer_1_elo=t1_elo,
+                    trainer_2_elo=t2_elo,
+                    nash_value=round(float(tr.get("nash_value") or 0.0), 4),
+                    qre_value=round(float(tr.get("qre_value") or 0.0), 4),
+                    actual_ev=round(float(act.get("risk_ev") or 0.0), 4),
+                    cvar_10=round(float(act.get("cvar10") or 0.0), 4),
+                    nash_regret=round(float(act.get("nash_regret") or 0.0), 4),
+                    nash_pct=round(float(act.get("nash_pct") or 0.0), 2),
+                    ieds_survived=bool(act.get("survived_strict_ieds", True)),
+                    strict_dominated_by=dom_by,
+                    top_nash_action=best_line,
+                    verdict_key=str(tr.get("verdict_key") or ""),
+                    skill_delta=round(float(ls.get("decision_skill_delta") or 0.0), 4),
+                    luck_delta=round(float(ls.get("rng_downside_exposure") or 0.0), 4),
+                    telemetry_tags=" ".join(tags),
+                    llm_model="",
+                )
+            )
+        return records
+
+    def persist_analyzed_turns_to_duckdb(
+        self,
+        rep: ParsedReplay,
+        turn_results: Mapping[Any, Dict[str, Any]],
+        team_folder: Optional[str] = None,
+        sync_csv: bool = False,
+    ) -> int:
+        """Auto-persist every analyzed turn into DuckDB `telemetry_turns` & `bo3_turn_analyses` (and optionally sync per-team CSV)."""
+        if not turn_results:
+            return 0
+        tf = self._normalize_team_folder_slug(team_folder or self.t1_roster_id or "default") or "default"
+        records = self._build_turn_telemetry_records(
+            rep,
+            turn_results,
+            only_analyzed=True,
+        )
+        written = self.ots_db.upsert_telemetry_turns(records, team_folder=tf, preserve_existing_llm=True)
+        match_id = _generate_match_id(rep.raw_log_text or rep.replay_id)
+        g_num = int(getattr(rep, "wire_game_number", 0) or getattr(rep, "game_index", 1) or 1)
+        for tr in turn_results.values():
+            if isinstance(tr, dict) and tr.get("turn"):
+                try:
+                    self.ots_db.save_bo3_turn_analysis(
+                        session_id=match_id,
+                        game_number=g_num,
+                        turn_number=int(tr["turn"]),
+                        analysis=tr,
+                        engine_version=EQUITY_ENGINE_VERSION,
+                        rng_samples=int(tr.get("num_mc") or 128),
+                    )
+                except Exception:
+                    pass
+        if sync_csv and written > 0:
+            try:
+                self.sync_team_csv_from_duckdb(tf)
+            except Exception:
+                pass
+        return written
+
     def export_match_telemetry_csv(
         self,
         team_folder: str,
@@ -932,123 +1969,39 @@ class ReplayCoachAppState:
         lang: str = "es",
         style: str = "vgc",
     ) -> Dict[str, Any]:
-        """Export analyzed match turns + deterministic coaching comments to `data/telemetry/<team>/battles_telemetry.csv`."""
+        """Export 1-row-per-turn telemetry into DuckDB `telemetry_turns` and `data/telemetry/<team>/battles_telemetry.csv`."""
         with self.lock:
             rep = self.replay
             if rep is None:
                 raise ValueError("No active replay loaded to export.")
 
-            clean_team = re.sub(r"[^a-zA-Z0-9_-]", "_", (team_folder or "my_team").strip()) or "my_team"
-            csv_path = TELEMETRY_ROOT / clean_team / "battles_telemetry.csv"
+            clean_team = self._normalize_team_folder_slug(team_folder or self.t1_roster_id or "my_team") or "my_team"
+            csv_path = self._get_telemetry_root() / clean_team / "battles_telemetry.csv"
             csv_path.parent.mkdir(parents=True, exist_ok=True)
 
             match_id = _generate_match_id(rep.raw_log_text or rep.replay_id)
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            profile_key = f"{'en' if str(lang).lower().startswith('en') else 'es'}_{'scientific' if str(style).lower() == 'scientific' else 'vgc'}"
+            new_records = self._build_turn_telemetry_records(
+                rep,
+                turn_results,
+                lang=lang,
+                style=style,
+                only_analyzed=False,
+            )
+            self.ots_db.upsert_telemetry_turns(new_records, team_folder=clean_team, preserve_existing_llm=True)
 
-            new_records: List[TurnTelemetryRecord] = []
-            for idx, snap in enumerate(rep.turns):
-                t_num = snap.turn_number
-                tr = turn_results.get(t_num) or turn_results.get(str(t_num)) or {}
-                act = tr.get("actual_action") or {}
-                com_vars = tr.get("commentary_variants") or {}
-                com = com_vars.get(profile_key) or tr.get("commentary") or {}
-
-                # Active Pokémon names at turn start
-                b_t1 = snap.battle_state.trainer_1.active_slots
-                b_t2 = snap.battle_state.trainer_2.active_slots
-                t1_a1 = b_t1[0] if len(b_t1) > 0 and b_t1[0] else "None"
-                t1_a2 = b_t1[1] if len(b_t1) > 1 and b_t1[1] else "None"
-                t2_a1 = b_t2[0] if len(b_t2) > 0 and b_t2[0] else "None"
-                t2_a2 = b_t2[1] if len(b_t2) > 1 and b_t2[1] else "None"
-
-                t1_moves_str = act.get("desc") or " | ".join(
-                    x.move_name or x.switch_to_species or x.kind
-                    for x in (snap.trainer_1_slot_a_action, snap.trainer_1_slot_b_action)
-                    if x is not None
-                )
-                t2_moves_str = act.get("opp_actual_desc") or " | ".join(
-                    x.move_name or x.switch_to_species or x.kind
-                    for x in (snap.trainer_2_slot_a_action, snap.trainer_2_slot_b_action)
-                    if x is not None
-                )
-
-                # Compute turn damage differential from next snapshot HP delta
-                next_snap = rep.turns[idx + 1] if idx + 1 < len(rep.turns) else None
-                dmg_to_t2 = 0.0
-                dmg_to_t1 = 0.0
-                if next_snap is not None:
-                    for sp, m_before in snap.battle_state.trainer_2.pokemon_sets.items():
-                        m_after = next_snap.battle_state.trainer_2.get_pokemon(sp)
-                        if m_after is not None and m_before.current_hp_pct > m_after.current_hp_pct:
-                            dmg_to_t2 += round(m_before.current_hp_pct - m_after.current_hp_pct, 1)
-                    for sp, m_before in snap.battle_state.trainer_1.pokemon_sets.items():
-                        m_after = next_snap.battle_state.trainer_1.get_pokemon(sp)
-                        if m_after is not None and m_before.current_hp_pct > m_after.current_hp_pct:
-                            dmg_to_t1 += round(m_before.current_hp_pct - m_after.current_hp_pct, 1)
-
-                faints_list = [f"{f.get('trainer')}:{f.get('species')}" for f in (snap.events.faints or [])]
-                var_items: List[str] = []
-                for c in snap.events.crits or []:
-                    var_items.append(f"Crit on {c.get('target_species')}")
-                for fl in snap.events.flinches or []:
-                    var_items.append(f"Flinch on {fl.get('species')}")
-                for ms in snap.events.misses or []:
-                    var_items.append(f"Miss {ms.get('move')}")
-
-                fc_items: List[str] = []
-                if snap.trick_room_turns > 0:
-                    fc_items.append(f"Trick Room ({snap.trick_room_turns}t)")
-                if snap.trainer_1_tailwind_turns > 0:
-                    fc_items.append(f"T1 Tailwind ({snap.trainer_1_tailwind_turns}t)")
-                if snap.trainer_2_tailwind_turns > 0:
-                    fc_items.append(f"T2 Tailwind ({snap.trainer_2_tailwind_turns}t)")
-
-                # Build standardized AGENTS.md tagged comment
-                tags: List[str] = []
-                if t_num == 1:
-                    tags.append("[LEAD_EVAL]")
-                if snap.events.megas:
-                    tags.append("[MEGA_DECISION]")
-                if var_items:
-                    tags.append("[VARIANCE_AUDIT]")
-                tags.append("[NASH_REGRET]")
-
-                sym = com.get("symbol", "")
-                bdg = com.get("badge", "")
-                hdl = com.get("headline", "")
-                top_list = tr.get("top_actions") or []
-                best_line = top_list[0].get("desc", "") if top_list else ""
-                comment_str = " ".join(tags)
-                if bdg or hdl:
-                    comment_str += f" [{sym} {bdg}] {hdl}"
-                if best_line and float(act.get("nash_regret", 0.0)) > 0.03:
-                    comment_str += f" | Optimal: {best_line}"
-
-                new_records.append(
-                    TurnTelemetryRecord(
-                        match_id=match_id,
-                        timestamp=now_str,
-                        turn=int(t_num),
-                        trainer_1=rep.trainer_1_name,
-                        trainer_2=rep.trainer_2_name,
-                        trainer_1_active_1=t1_a1,
-                        trainer_1_active_2=t1_a2,
-                        trainer_2_active_1=t2_a1,
-                        trainer_2_active_2=t2_a2,
-                        trainer_1_moves=t1_moves_str,
-                        trainer_2_moves=t2_moves_str,
-                        damage_dealt_to_trainer_2=round(dmg_to_t2, 1),
-                        damage_dealt_to_trainer_1=round(dmg_to_t1, 1),
-                        faints_this_turn="; ".join(faints_list) if faints_list else "None",
-                        variance_events="; ".join(var_items) if var_items else "None",
-                        weather=snap.weather or "Clear",
-                        terrain=snap.terrain or "None",
-                        field_conditions="; ".join(fc_items) if fc_items else "None",
-                        winner=rep.winner or "Unknown",
-                        comment=comment_str.strip(),
-                    )
-                )
+            # Pull any persisted LLM comments so CSV stays 100% synced with DuckDB telemetry_turns
+            db_by_turn: Dict[int, Dict[str, Any]] = {}
+            try:
+                for db_r in self.ots_db.list_telemetry_turn_rows(team_folder=clean_team):
+                    if db_r.get("match_id") == match_id:
+                        db_by_turn[int(db_r.get("turn") or 0)] = db_r
+            except Exception:
+                pass
+            for rec in new_records:
+                prev_db = db_by_turn.get(int(rec.turn))
+                if prev_db and str(prev_db.get("llm_model") or "").strip():
+                    rec.comment = str(prev_db.get("comment") or rec.comment)
+                    rec.llm_model = str(prev_db.get("llm_model") or "")
 
             # Deduplicate by match_id: replace existing rows for this match_id or append at end
             existing_rows: List[Dict[str, Any]] = []
@@ -1060,11 +2013,11 @@ class ReplayCoachAppState:
                         if row.get("match_id") == match_id:
                             replaced = True
                             continue
-                        existing_rows.append(row)
+                        existing_rows.append(_normalize_csv_row(row))
 
-            all_rows = existing_rows + [r.to_dict() for r in new_records]
+            all_rows = existing_rows + [_normalize_csv_row(r.to_dict()) for r in new_records]
             with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
-                writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+                writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, extrasaction="ignore")
                 writer.writeheader()
                 writer.writerows(all_rows)
 
@@ -1232,13 +2185,30 @@ class ReplayCoachAppState:
                 "lead_hybrid_cpu_workers": int(topo_lead["cpu_workers"]),
                 "bo3_cpu_parallel_workers": int(topo_cpu_bo3["cpu_workers"]),
                 "lead_cpu_parallel_workers": int(topo_cpu_lead["cpu_workers"]),
+                "superbatch_max_cells": 9,
+                "superbatch_cpu_lp_workers": min(6, max(1, int(os.cpu_count() or 6))),
             },
+            "llm_status": self._get_cached_llm_status(),
+            "llm_endpoint": self.llm_endpoint,
+            "llm_model": self.llm_model,
+            "llm_auto_comment": self.llm_auto_comment,
             "has_vendor_showdown": (VENDOR_DIR / "replay-embed.js").exists(),
             "rosters": self.ots_db.list_rosters(),
             "active_t1_roster_id": self.t1_roster_id,
             "active_t2_roster_id": self.t2_roster_id,
+            "closed_sheet_inferred": bool(
+                self.ephemeral_t2_inference is not None
+                and getattr(self.ephemeral_t2_inference, "closed_sheet_inferred", False)
+            ),
             "t1_validation": self.ots_db.validate_paste(self.t1_paste_text) if self.t1_paste_text else None,
             "t2_validation": self.ots_db.validate_paste(self.t2_paste_text) if self.t2_paste_text else None,
+            "active_regulation": self.active_regulation,
+            "showdown_nicknames": ", ".join(self.my_nicknames),
+            "available_regulations": [
+                {"id": rid, "label": REGULATION_PROFILES[rid]["label"]}
+                for rid in ("reg_md", "reg_mc")
+                if rid in REGULATION_PROFILES
+            ],
             "telemetry_teams": self.list_telemetry_teams(),
             "terminology": export_glossary_payload(),
             "active_game_index": self.active_game_index,
@@ -1274,7 +2244,7 @@ class ReplayCoachAppState:
                 "trainer_2_elo": rep.trainer_2_elo,
                 "wire_game_number": rep.wire_game_number,
                 "game_index": rep.game_index,
-                "is_anonymized_opponent": rep.is_anonymized_opponent,
+                "detected_regulation": rep.detected_regulation,
                 "pov_is_right_side": rep.pov_is_right_side,
                 "winner": rep.winner,
                 "num_turns": len(rep.turns),
@@ -1297,14 +2267,6 @@ class ReplayCoachAppState:
             return "<!doctype html><html><body style='background:#0f172a;color:#94a3b8;font-family:sans-serif;padding:24px'>No replay loaded yet. Complete Step 1 (Match Setup) to start.</body></html>"
 
         embed_log = rep.raw_log_text
-        if rep.is_anonymized_opponent and rep.raw_trainer_2_name:
-            opp_wire = ("p" + "1") if rep.pov_is_right_side else ("p" + "2")
-            embed_log = anonymize_showdown_log_text(
-                embed_log,
-                opp_wire=opp_wire,
-                raw_opp_name=rep.raw_trainer_2_name,
-                anon_label=rep.trainer_2_name,
-            )
         escaped_log = re.sub(r"</script", r"<\/script", embed_log, flags=re.IGNORECASE)
         escaped_log = escaped_log.replace("<!--", r"<\!--")
         # Load local patched /vendor/replay-embed.js as primary so battle-animations.js (BattleScene)
@@ -1528,9 +2490,9 @@ class ReplayCoachAppState:
     ) -> Dict[str, Any]:
         """Generate and cache a zero-AI standalone Base64 HTML Prep Tool report."""
         norm_kind = (kind or "speed_tiers").strip().lower()
-        if norm_kind not in ("speed_tiers", "damage_matrix"):
+        if norm_kind not in ("speed_tiers", "damage_matrix", "team_analyzer"):
             raise ValueError(f"Unsupported prep tool kind: '{norm_kind}'")
-        norm_top_n = int(top_n) if int(top_n) in (20, 35, 50) else 50
+        norm_top_n = int(top_n) if int(top_n) in (20, 35, 50) else (20 if norm_kind == "team_analyzer" else 50)
         norm_lang = "es" if (lang or "es").lower().startswith("es") else "en"
 
         resolved_paste = (paste_text or "").strip()
@@ -1548,7 +2510,10 @@ class ReplayCoachAppState:
         if not resolved_name:
             resolved_name = "My Reg M-C Team"
 
-        cache_seed = f"{norm_kind}|{norm_top_n}|{norm_lang}|{resolved_name}|{resolved_paste}"
+        cache_seed = (
+            f"{self.active_regulation}|{norm_kind}|{norm_top_n}|{norm_lang}|"
+            f"{resolved_name}|{resolved_paste}"
+        )
         token = hashlib.sha256(cache_seed.encode("utf-8")).hexdigest()[:24]
 
         with self._prep_cache_lock:
@@ -1573,26 +2538,37 @@ class ReplayCoachAppState:
 
         t0 = time.perf_counter()
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", resolved_name).strip("_").lower() or "team"
-        if norm_kind == "speed_tiers":
-            html_doc, payload = build_speed_tiers_html(
-                paste_text=resolved_paste,
-                team_name=resolved_name,
-                top_n=norm_top_n,
-                lang=norm_lang,
-            )
-            filename = f"speed_tiers_{slug}_top{norm_top_n}_mobile.html"
-            calc_count = 0
-            meta_count = payload.total_teams
-        else:
-            html_doc, payload = build_damage_matrix_html(
-                paste_text=resolved_paste,
-                team_name=resolved_name,
-                top_n=norm_top_n,
-                lang=norm_lang,
-            )
-            filename = f"damage_calcs_{slug}_top{norm_top_n}_mobile.html"
-            calc_count = payload.calc_count
-            meta_count = payload.total_teams
+        with use_regulation(self.active_regulation):
+            if norm_kind == "speed_tiers":
+                html_doc, payload = build_speed_tiers_html(
+                    paste_text=resolved_paste,
+                    team_name=resolved_name,
+                    top_n=norm_top_n,
+                    lang=norm_lang,
+                )
+                filename = f"speed_tiers_{slug}_top{norm_top_n}_mobile.html"
+                calc_count = 0
+                meta_count = payload.total_teams
+            elif norm_kind == "team_analyzer":
+                html_doc, payload = build_team_analyzer_html(
+                    paste_text=resolved_paste,
+                    team_name=resolved_name,
+                    top_n=norm_top_n,
+                    lang=norm_lang,
+                )
+                filename = f"team_analyzer_{slug}_top{norm_top_n}_mobile.html"
+                calc_count = len(payload.pokemon) * 18
+                meta_count = payload.total_meta_teams
+            else:
+                html_doc, payload = build_damage_matrix_html(
+                    paste_text=resolved_paste,
+                    team_name=resolved_name,
+                    top_n=norm_top_n,
+                    lang=norm_lang,
+                )
+                filename = f"damage_calcs_{slug}_top{norm_top_n}_mobile.html"
+                calc_count = payload.calc_count
+                meta_count = payload.total_teams
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         html_bytes = html_doc.encode("utf-8")
@@ -1642,6 +2618,53 @@ class ReplayCoachAppState:
         with self._prep_cache_lock:
             return self._prep_cache.get(token)
 
+    def analyze_team_profile(
+        self,
+        roster_id: Optional[str] = None,
+        paste_text: Optional[str] = None,
+        team_name: Optional[str] = None,
+        top_n: int = 20,
+    ) -> Dict[str, Any]:
+        """Analyze any 6-Pokémon roster or paste for live Studio Team Analyzer UI rendering."""
+        resolved_paste = (paste_text or "").strip()
+        resolved_name = (team_name or "").strip()
+        if not resolved_paste and roster_id:
+            roster = self.ots_db.get_roster(str(roster_id).strip())
+            if roster is None:
+                raise ValueError(f"Saved DuckDB roster not found: '{roster_id}'")
+            resolved_paste = str(roster.get("paste_text") or "").strip()
+            if not resolved_name:
+                resolved_name = str(roster.get("display_name") or roster.get("roster_id") or "My Team")
+        if not resolved_paste:
+            resolved_paste = (self.t1_paste_text or "").strip()
+            if resolved_paste and not resolved_name:
+                resolved_name = "Active Trainer 1 Team"
+        if not resolved_paste:
+            rosters = self.ots_db.list_rosters(team_scope="own") or self.ots_db.list_rosters()
+            if rosters:
+                first = rosters[0]
+                resolved_paste = str(first.get("paste_text") or "").strip()
+                if not resolved_name:
+                    resolved_name = str(first.get("display_name") or first.get("roster_id") or "My Team")
+        if not resolved_paste:
+            raise ValueError("Provide a saved DuckDB roster_id or a Showdown team paste.")
+        if not resolved_name:
+            resolved_name = "My Team"
+
+        with use_regulation(self.active_regulation):
+            payload = build_team_analyzer_payload(
+                paste_text=resolved_paste,
+                team_name=resolved_name,
+                top_n=max(10, min(50, int(top_n or 20))),
+            )
+            data = payload.to_dict()
+            sprite_urls: Dict[str, Any] = {}
+            for sp_k in list(data.get("sprites", {}).keys()):
+                sprite_urls[sp_k] = resolve_sprite_urls(sp_k)
+            data["sprite_urls"] = sprite_urls
+            data["ok"] = True
+            return data
+
     # ------------------------------------------------------------------
     # Factored 90×90 Turn-1 Lead & Bring Lab (Team-Preview Nash)
     # ------------------------------------------------------------------
@@ -1651,7 +2674,7 @@ class ReplayCoachAppState:
         with self.lock:
             if self._lead_solver is None:
                 self._lead_solver = LeadMatchupSolver(
-                    repo=self.gpu_engine.sc.repo,
+                    repo=None,
                     device=self.gpu_engine.device_type,
                 )
             return self._lead_solver
@@ -1680,6 +2703,7 @@ class ReplayCoachAppState:
         t1_roster_id: Optional[str] = None,
         t1_paste_text: Optional[str] = None,
         t2_ots_paste_text: Optional[str] = None,
+        my_nicknames: Optional[str | Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Solve exact clamped 66-SP bounds for Lead Lab Team 2 from 1–3 Bo3 scouting logs + OTS."""
         sortable_lead: List[Dict[str, str]] = []
@@ -1704,36 +2728,43 @@ class ReplayCoachAppState:
                 "Upload 1 to 3 Bo3 scouting Showdown replay logs to infer clamped 66-SP bounds for an EV-less opponent OTS."
             )
 
-        prelim0 = parse_showdown_replay(
-            raw_items[0],
-            pov_trainer=pov_trainer or None,
-            game_index=lead_game_nums[0],
-            anonymize_opponent=True,
+        effective_nicks = self._resolve_effective_nicknames(
+            pov_trainer=pov_trainer,
+            my_nicknames=my_nicknames,
         )
-        resolved_pov = prelim0.trainer_1_name
-
         paste1 = (t1_paste_text or "").strip()
         if not paste1 and t1_roster_id:
             r1 = self.ots_db.get_roster(str(t1_roster_id).strip())
-            paste1 = str(r1.get("paste_text") or "").strip() if r1 else ""
-        if not paste1:
-            r1_auto = self.ots_db.match_best_roster(prelim0.trainer_1_name, prelim0.trainer_1_preview)
-            paste1 = str(r1_auto.get("paste_text") or "").strip() if r1_auto else ""
-        t1_sets = self.ots_db.get_parsed_sets_by_species(paste1) if paste1 else {}
-        if not t1_sets and prelim0.trainer_1_showteam_ots:
-            t1_sets = dict(prelim0.trainer_1_showteam_ots)
+            if r1:
+                paste1 = str(r1.get("paste_text") or "").strip()
+                if not effective_nicks and my_nicknames is None and r1.get("trainer_hint"):
+                    effective_nicks = parse_nickname_list(str(r1.get("trainer_hint")))
 
-        parsed_replays: List[ParsedReplay] = []
-        t2_showteam_pooled: Dict[str, Any] = {}
-        for raw_txt, g_num in zip(raw_items, lead_game_nums):
-            pr = parse_showdown_replay(
-                raw_txt,
-                pov_trainer=resolved_pov,
-                trainer_1_ots_sets=t1_sets,
-                game_index=g_num,
-                anonymize_opponent=True,
+        with use_regulation(self.active_regulation):
+            prelim0 = parse_showdown_replay(
+                raw_items[0],
+                pov_nicknames=effective_nicks,
+                strict_pov=True,
+                game_index=lead_game_nums[0],
             )
-            parsed_replays.append(pr)
+            if not paste1:
+                r1_auto = self.ots_db.match_best_roster(prelim0.trainer_1_name, prelim0.trainer_1_preview)
+                paste1 = str(r1_auto.get("paste_text") or "").strip() if r1_auto else ""
+            t1_sets = self.ots_db.get_parsed_sets_by_species(paste1) if paste1 else {}
+            if not t1_sets and prelim0.trainer_1_showteam_ots:
+                t1_sets = dict(prelim0.trainer_1_showteam_ots)
+
+            parsed_replays: List[ParsedReplay] = []
+            t2_showteam_pooled: Dict[str, Any] = {}
+            for raw_txt, g_num in zip(raw_items, lead_game_nums):
+                pr = parse_showdown_replay(
+                    raw_txt,
+                    pov_nicknames=effective_nicks,
+                    strict_pov=True,
+                    trainer_1_ots_sets=t1_sets,
+                    game_index=g_num,
+                )
+                parsed_replays.append(pr)
             for k, v in (pr.trainer_2_showteam_ots or {}).items():
                 if k not in t2_showteam_pooled:
                     t2_showteam_pooled[k] = v
@@ -1751,6 +2782,7 @@ class ReplayCoachAppState:
             replays=parsed_replays,
             trainer_1_name=prelim0.trainer_1_name,
             trainer_2_name=prelim0.trainer_2_name,
+            allow_closed_sheet=True,
         )
         default_spreads = {
             inf.base_species: inf.default_spread.to_dict()
@@ -2053,34 +3085,36 @@ class ReplayCoachAppState:
         require_explicit_spreads: bool = True,
     ) -> Dict[str, Any]:
         """Validate both 66-SP teams and register a streamable Factored `90 × 90` Lead Lab job."""
-        paste1, t1_label, paste2, t2_label = self._resolve_lead_lab_inputs(
-            t1_roster_id=t1_roster_id,
-            t1_paste_text=t1_paste_text,
-            t2_roster_id=t2_roster_id,
-            t2_paste_text=t2_paste_text,
-            t2_user_spreads=t2_user_spreads,
-        )
+        reg_id = str(getattr(self, "active_regulation", "reg_md") or "reg_md")
+        with use_regulation(reg_id):
+            paste1, t1_label, paste2, t2_label = self._resolve_lead_lab_inputs(
+                t1_roster_id=t1_roster_id,
+                t1_paste_text=t1_paste_text,
+                t2_roster_id=t2_roster_id,
+                t2_paste_text=t2_paste_text,
+                t2_user_spreads=t2_user_spreads,
+            )
 
-        solver = self._get_lead_solver()
-        cfg = LeadMatchupConfig.from_preset(
-            preset=preset,
-            device=solver.device_str,
-            require_explicit_spreads=require_explicit_spreads,
-            compute_mode=compute_mode,
-        )
-        # Validate spreads & precompile pools upfront so bare EV-less OTS fails immediately with HTTP 400
-        pool_t1 = solver._precompile_team_pool(
-            paste1, trainer_id="trainer_1", require_explicit_spreads=cfg.require_explicit_spreads
-        )
-        pool_t2 = solver._precompile_team_pool(
-            paste2, trainer_id="trainer_2", require_explicit_spreads=cfg.require_explicit_spreads
-        )
+            solver = self._get_lead_solver()
+            cfg = LeadMatchupConfig.from_preset(
+                preset=preset,
+                device=solver.device_str,
+                require_explicit_spreads=require_explicit_spreads,
+                compute_mode=compute_mode,
+            )
+            # Validate spreads & precompile pools upfront so bare EV-less OTS fails immediately with HTTP 400
+            pool_t1 = solver._precompile_team_pool(
+                paste1, trainer_id="trainer_1", require_explicit_spreads=cfg.require_explicit_spreads
+            )
+            pool_t2 = solver._precompile_team_pool(
+                paste2, trainer_id="trainer_2", require_explicit_spreads=cfg.require_explicit_spreads
+            )
 
-        sprites_map: Dict[str, Dict[str, Any]] = {}
-        for mon, disp in zip(pool_t1.mons, pool_t1.display_species):
-            sprites_map[disp] = resolve_sprite_urls(disp, mon.item)
-        for mon, disp in zip(pool_t2.mons, pool_t2.display_species):
-            sprites_map[disp] = resolve_sprite_urls(disp, mon.item)
+            sprites_map: Dict[str, Dict[str, Any]] = {}
+            for mon, disp in zip(pool_t1.mons, pool_t1.display_species):
+                sprites_map[disp] = resolve_sprite_urls(disp, mon.item)
+            for mon, disp in zip(pool_t2.mons, pool_t2.display_species):
+                sprites_map[disp] = resolve_sprite_urls(disp, mon.item)
 
         t1_leads = [[pool_t1.display_species[a], pool_t1.display_species[b]] for (a, b) in pool_t1.leads]
         t2_leads = [[pool_t2.display_species[a], pool_t2.display_species[b]] for (a, b) in pool_t2.leads]
@@ -2091,6 +3125,7 @@ class ReplayCoachAppState:
 
         job_rec = {
             "job_id": job_id,
+            "regulation": reg_id,
             "matchup_hash": matchup_hash,
             "t1_label": t1_label,
             "t2_label": t2_label,
@@ -2159,79 +3194,85 @@ class ReplayCoachAppState:
         if job is None:
             raise ValueError(f"Lead Lab session expired or not found: '{job_id}'")
 
-        solver = self._get_lead_solver()
-        # Resolve exact mode indices by species identity whenever explicit lead/bench species are supplied,
-        # eliminating positional drift across Vault reloads or reordered pastes.
-        resolved_m1 = int(mode_1_idx)
-        resolved_m2 = int(mode_2_idx)
-        pool_t1 = solver._precompile_team_pool(
-            job["t1_paste"], trainer_id="trainer_1", require_explicit_spreads=False
-        )
-        pool_t2 = solver._precompile_team_pool(
-            job["t2_paste"], trainer_id="trainer_2", require_explicit_spreads=False
-        )
-        if lead_1 and bench_1:
-            want_k1 = canonical_mode_key(lead_1, bench_1)
-            for cand in pool_t1.modes:
-                if canonical_mode_key(cand.lead_species, cand.bench_species) == want_k1:
-                    resolved_m1 = int(cand.mode_idx)
-                    break
-        if lead_2 and bench_2:
-            want_k2 = canonical_mode_key(lead_2, bench_2)
-            for cand in pool_t2.modes:
-                if canonical_mode_key(cand.lead_species, cand.bench_species) == want_k2:
-                    resolved_m2 = int(cand.mode_idx)
-                    break
-
-        m1_spec = pool_t1.modes[max(0, min(len(pool_t1.modes) - 1, resolved_m1))]
-        m2_spec = pool_t2.modes[max(0, min(len(pool_t2.modes) - 1, resolved_m2))]
-
-        m_hash = str(job.get("matchup_hash") or "")
-        t1_mk = canonical_mode_key(m1_spec.lead_species, m1_spec.bench_species)
-        t2_mk = canonical_mode_key(m2_spec.lead_species, m2_spec.bench_species)
-
-        if m_hash and not force_recompute:
-            cached = self.ots_db.get_cached_deep_audit(
-                matchup_hash=m_hash,
-                t1_mode_key=t1_mk,
-                t2_mode_key=t2_mk,
-                engine_version=EQUITY_ENGINE_VERSION,
-                expected_lead_1=m1_spec.lead_species,
-                expected_bench_1=m1_spec.bench_species,
-                expected_lead_2=m2_spec.lead_species,
-                expected_bench_2=m2_spec.bench_species,
+        job_reg = str(job.get("regulation") or self.active_regulation)
+        with use_regulation(job_reg):
+            solver = self._get_lead_solver()
+            # Resolve exact mode indices by species identity whenever explicit lead/bench species are supplied,
+            # eliminating positional drift across Vault reloads or reordered pastes.
+            resolved_m1 = int(mode_1_idx)
+            resolved_m2 = int(mode_2_idx)
+            pool_t1 = solver._precompile_team_pool(
+                job["t1_paste"], trainer_id="trainer_1", require_explicit_spreads=False
             )
-            if cached is not None:
-                return cached
+            pool_t2 = solver._precompile_team_pool(
+                job["t2_paste"], trainer_id="trainer_2", require_explicit_spreads=False
+            )
+            if lead_1 and bench_1:
+                want_k1 = canonical_mode_key(lead_1, bench_1)
+                for cand in pool_t1.modes:
+                    if canonical_mode_key(cand.lead_species, cand.bench_species) == want_k1:
+                        resolved_m1 = int(cand.mode_idx)
+                        break
+            if lead_2 and bench_2:
+                want_k2 = canonical_mode_key(lead_2, bench_2)
+                for cand in pool_t2.modes:
+                    if canonical_mode_key(cand.lead_species, cand.bench_species) == want_k2:
+                        resolved_m2 = int(cand.mode_idx)
+                        break
 
-        board, m1, m2, events = solver.build_turn1_battle_state(
-            trainer_1_paste=job["t1_paste"],
-            trainer_2_paste=job["t2_paste"],
-            mode_1_idx=resolved_m1,
-            mode_2_idx=resolved_m2,
-        )
-        audit = self.gpu_engine.analyze_compiled_turn1(
-            comp=board,
-            turn0_events=events,
-            num_mc=max(8, min(256, int(num_mc or 128))),
-        )
-        audit["mode_1"] = m1.to_dict()
-        audit["mode_2"] = m2.to_dict()
-        audit["sprites"] = job["sprites"]
-        audit["from_vault_cache"] = False
-        audit["audit_cell_key"] = f"{t1_mk}__{t2_mk}"
-        if m_hash:
-            try:
-                self.ots_db.save_cached_deep_audit(
+            m1_spec = pool_t1.modes[max(0, min(len(pool_t1.modes) - 1, resolved_m1))]
+            m2_spec = pool_t2.modes[max(0, min(len(pool_t2.modes) - 1, resolved_m2))]
+
+            m_hash = str(job.get("matchup_hash") or "")
+            t1_mk = canonical_mode_key(m1_spec.lead_species, m1_spec.bench_species)
+            t2_mk = canonical_mode_key(m2_spec.lead_species, m2_spec.bench_species)
+
+            k_deep = max(8, min(256, int(num_mc or 128)))
+            if m_hash and not force_recompute:
+                cached = self.ots_db.get_cached_deep_audit(
                     matchup_hash=m_hash,
                     t1_mode_key=t1_mk,
                     t2_mode_key=t2_mk,
-                    payload=audit,
                     engine_version=EQUITY_ENGINE_VERSION,
+                    expected_lead_1=m1_spec.lead_species,
+                    expected_bench_1=m1_spec.bench_species,
+                    expected_lead_2=m2_spec.lead_species,
+                    expected_bench_2=m2_spec.bench_species,
+                    num_mc=k_deep,
                 )
-            except Exception:
-                pass
-        return audit
+                if cached is not None:
+                    return cached
+
+            board, m1, m2, events = solver.build_turn1_battle_state(
+                trainer_1_paste=job["t1_paste"],
+                trainer_2_paste=job["t2_paste"],
+                mode_1_idx=resolved_m1,
+                mode_2_idx=resolved_m2,
+            )
+            audit = self.gpu_engine.analyze_compiled_turn1(
+                comp=board,
+                turn0_events=events,
+                num_mc=k_deep,
+            )
+            audit["mode_1"] = m1.to_dict()
+            audit["mode_2"] = m2.to_dict()
+            audit["sprites"] = job["sprites"]
+            audit["from_vault_cache"] = False
+            audit["audit_cell_key"] = f"{t1_mk}__{t2_mk}"
+            if m_hash:
+                try:
+                    self.ots_db.save_cached_deep_audit(
+                        matchup_hash=m_hash,
+                        t1_mode_key=t1_mk,
+                        t2_mode_key=t2_mk,
+                        payload=audit,
+                        engine_version=EQUITY_ENGINE_VERSION,
+                        num_mc=k_deep,
+                        regulation=job_reg,
+                    )
+                except Exception:
+                    pass
+            return audit
 
     def run_lead_lab_deep_turn1_batch(
         self,
@@ -2397,6 +3438,11 @@ def make_handler(app_state: ReplayCoachAppState):
                     summary = app_state.get_state_summary_unlocked()
                 self._send_json(summary)
                 return
+            if path == "/api/profile":
+                with app_state.lock:
+                    prof_payload = app_state.get_user_profile_payload()
+                self._send_json(prof_payload)
+                return
             if path == "/api/rosters":
                 scope_q = qs.get("scope", [""])[0]
                 self._send_json({"rosters": app_state.ots_db.list_rosters(team_scope=scope_q or None)})
@@ -2424,6 +3470,41 @@ def make_handler(app_state: ReplayCoachAppState):
                     self._send_json(app_state.get_telemetry_session_summary(team_folder=team_q))
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            if path == "/api/telemetry/turns":
+                try:
+                    mid = str(qs.get("match_id", [""])[0]).strip()
+                    team_q = qs.get("team", [None])[0]
+                    g_raw = str(qs.get("game_number", [""])[0]).strip()
+                    g_num = int(g_raw) if g_raw.isdigit() else None
+                    self._send_json(app_state.get_match_telemetry_turns(match_id=mid, team_folder=team_q, game_number=g_num))
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if path == "/api/telemetry/export-csv":
+                try:
+                    team_q = qs.get("team", [None])[0]
+                    mid_q = qs.get("match_id", [None])[0]
+                    data, fname = app_state.export_telemetry_csv_bytes(team_folder=team_q, match_id=mid_q)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/csv; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self._send_security_headers()
+                    self.end_headers()
+                    self.wfile.write(data)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if path == "/api/telemetry/llm-status":
+                try:
+                    ep = qs.get("endpoint", [None])[0]
+                    force_q = qs.get("force", ["0"])[0] in ("1", "true", "yes")
+                    st_payload = app_state._get_cached_llm_status(force_refresh=force_q or ep is not None, endpoint_override=ep)
+                    self._send_json({"ok": True, **st_payload})
+                except Exception as exc:
+                    self._send_json({"ok": False, "available": False, "error": str(exc)})
                 return
             if path == "/api/replay-player":
                 with app_state.lock:
@@ -2492,14 +3573,19 @@ def make_handler(app_state: ReplayCoachAppState):
                     if rep is None:
                         self._send_json({"error": "No replay loaded"}, status=HTTPStatus.BAD_REQUEST)
                         return
-                    result = app_state.gpu_engine.analyze_turn(
-                        rep,
-                        turn_number=turn_num,
-                        min_prior=0.0,
-                        num_mc=num_mc,
-                        force_recompute=force,
-                        enable_two_ply=two_ply,
-                    )
+                    with use_regulation(app_state.active_regulation):
+                        result = app_state.gpu_engine.analyze_turn(
+                            rep,
+                            turn_number=turn_num,
+                            min_prior=0.0,
+                            num_mc=num_mc,
+                            force_recompute=force,
+                            enable_two_ply=two_ply,
+                        )
+                        try:
+                            app_state.persist_analyzed_turns_to_duckdb(rep, {turn_num: result})
+                        except Exception:
+                            pass
                     self._send_json(result)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -2551,7 +3637,7 @@ def make_handler(app_state: ReplayCoachAppState):
                     with status_lock:
                         snap_workers = [
                             dict(active_workers[k])
-                            for k in sorted(active_workers.keys(), key=lambda x: (0 if x == "GPU" else 1, x))
+                            for k in sorted(active_workers.keys(), key=lambda x: (0 if x.startswith("GPU") else 1, x))
                         ]
                         done_turns_sorted = sorted(completed_by_turn.keys())
                         payload: Dict[str, Any] = {
@@ -2574,7 +3660,7 @@ def make_handler(app_state: ReplayCoachAppState):
                             "hardware_device": hw_name,
                             "turn": int(t_num),
                             "pct": 0,
-                            "phase": "COMPILE",
+                            "phase": "COMPILE" if w_lbl.startswith("GPU") else "IEDS/LP",
                             "state": "running",
                         }
                     _emit_worker_snapshot({"event_kind": "start", "turn": int(t_num), "worker": w_lbl, "hardware_device": hw_name})
@@ -2587,37 +3673,40 @@ def make_handler(app_state: ReplayCoachAppState):
                     hw_dev = str(log_entry.get("hardware_device") or app_state.gpu_engine.device_name)
                     t_num = int(log_entry.get("turn") or 0)
                     ph = str(log_entry.get("phase") or "")
-                    if log_entry.get("in_place") or ph in ("COMPILE", "PRUNE", "IEDS", "NASH_QRE", "VERDICT"):
+                    if log_entry.get("in_place") or ph in ("COMPILE", "PRUNE", "STAGE1_DONE", "IEDS", "PLY_2", "NASH_QRE", "VERDICT"):
                         with status_lock:
                             cur = active_workers.get(w_lbl, {})
                             pct_val = int(log_entry.get("pct")) if "pct" in log_entry else int(cur.get("pct") or 0)
-                            if ph == "VERDICT":
+                            if ph in ("VERDICT", "STAGE1_DONE"):
                                 pct_val = 100
                             active_workers[w_lbl] = {
                                 "worker": w_lbl,
                                 "hardware_device": hw_dev,
                                 "turn": t_num,
                                 "pct": pct_val,
-                                "phase": ph,
-                                "state": "done_turn" if ph == "VERDICT" else "running",
+                                "phase": "→CPU-LP" if ph == "STAGE1_DONE" else ph,
+                                "state": "done_turn" if ph in ("VERDICT", "STAGE1_DONE") else "running",
                             }
                         _emit_worker_snapshot({"event_kind": "progress", "turn": t_num, "worker": w_lbl, "hardware_device": hw_dev})
 
                 def _on_turn(res: Dict[str, Any]) -> None:
                     t_num = int(res.get("turn") or 0)
                     fallback_w = "GPU" if app_state.gpu_engine.device_type == "cuda" else "CPU"
-                    w_lbl = str(res.get("compute_worker") or fallback_w)
+                    w_lbl = str(res.get("stage2_worker") or res.get("compute_worker") or fallback_w)
                     hw_dev = str(res.get("hardware_device") or res.get("device") or w_lbl)
                     with status_lock:
                         completed_by_turn[t_num] = res
                         active_workers[w_lbl] = {
                             "worker": w_lbl,
-                            "hardware_device": hw_dev,
+                            "hardware_device": "CPU HiGHS/LQRE" if w_lbl.startswith("CPU-LP") else hw_dev,
                             "turn": t_num,
                             "pct": 100,
                             "phase": "DONE",
                             "state": "idle",
                         }
+                        if len(completed_by_turn) >= total_turns and "GPU-SB" in active_workers:
+                            active_workers["GPU-SB"]["state"] = "idle"
+                            active_workers["GPU-SB"]["phase"] = "DONE"
                     _emit_worker_snapshot(
                         {
                             "event_kind": "turn_done",
@@ -2634,53 +3723,64 @@ def make_handler(app_state: ReplayCoachAppState):
                         return
                     sse_q.put(("error", {"turn": t_num, "compute_worker": w_lbl, "error": str(exc)}))
 
+                stream_reg = app_state.active_regulation
+
                 def _coordinator() -> None:
                     try:
-                        # Wait until ALL parallel workers finish and join cleanly before reconstructing
-                        # the strictly ordered (Turn 1 -> Turn N) hardware-tagged log & turn payloads!
-                        ordered_res, sched_stats = app_state.gpu_engine.analyze_match_parallel(
-                            rep,
-                            start_turn=start_turn,
-                            num_mc=num_mc,
-                            enable_two_ply=two_ply,
-                            compute_mode=compute_mode,
-                            skip_turns=skip_turns_list,
-                            on_scheduler_plan=_on_plan,
-                            on_worker_start=_on_worker_start,
-                            on_log=_on_log,
-                            on_turn=_on_turn,
-                            on_error=_on_err,
-                            cancel_event=cancel_event,
-                        )
-                        reconstructed_logs = app_state.gpu_engine.reconstruct_ordered_match_logs(
-                            ordered_res,
-                            sched_stats=sched_stats,
-                            gpu_device_name=app_state.gpu_engine.device_name,
-                        )
-                        if cancel_event.is_set():
-                            sse_q.put(
-                                (
-                                    "cancelled",
-                                    {
-                                        "turn": start_turn,
-                                        "ordered_turns": ordered_res,
-                                        "reconstructed_logs": reconstructed_logs,
-                                        "scheduler_stats": sched_stats.to_dict(),
-                                    },
-                                )
+                        with use_regulation(stream_reg):
+                            # Wait until ALL parallel workers finish and join cleanly before reconstructing
+                            # the strictly ordered (Turn 1 -> Turn N) hardware-tagged log & turn payloads!
+                            ordered_res, sched_stats = app_state.gpu_engine.analyze_match_parallel(
+                                rep,
+                                start_turn=start_turn,
+                                num_mc=num_mc,
+                                enable_two_ply=two_ply,
+                                compute_mode=compute_mode,
+                                skip_turns=skip_turns_list,
+                                on_scheduler_plan=_on_plan,
+                                on_worker_start=_on_worker_start,
+                                on_log=_on_log,
+                                on_turn=_on_turn,
+                                on_error=_on_err,
+                                cancel_event=cancel_event,
                             )
-                        else:
-                            sse_q.put(
-                                (
-                                    "done",
-                                    {
-                                        "ordered_turns": ordered_res,
-                                        "reconstructed_logs": reconstructed_logs,
-                                        "match_summary": compute_match_summary(ordered_res),
-                                        "scheduler_stats": sched_stats.to_dict(),
-                                    },
-                                )
+                            reconstructed_logs = app_state.gpu_engine.reconstruct_ordered_match_logs(
+                                ordered_res,
+                                sched_stats=sched_stats,
+                                gpu_device_name=app_state.gpu_engine.device_name,
                             )
+                            if cancel_event.is_set():
+                                sse_q.put(
+                                    (
+                                        "cancelled",
+                                        {
+                                            "turn": start_turn,
+                                            "ordered_turns": ordered_res,
+                                            "reconstructed_logs": reconstructed_logs,
+                                            "scheduler_stats": sched_stats.to_dict(),
+                                        },
+                                    )
+                                )
+                            else:
+                                try:
+                                    app_state.persist_analyzed_turns_to_duckdb(
+                                        rep,
+                                        {int(t["turn"]): t for t in ordered_res if isinstance(t, dict) and t.get("turn")},
+                                        sync_csv=True,
+                                    )
+                                except Exception:
+                                    pass
+                                sse_q.put(
+                                    (
+                                        "done",
+                                        {
+                                            "ordered_turns": ordered_res,
+                                            "reconstructed_logs": reconstructed_logs,
+                                            "match_summary": compute_match_summary(ordered_res),
+                                            "scheduler_stats": sched_stats.to_dict(),
+                                        },
+                                    )
+                                )
                     except AnalysisCancelledError:
                         with status_lock:
                             partial_ordered = [completed_by_turn[t] for t in sorted(completed_by_turn.keys())]
@@ -2743,6 +3843,7 @@ def make_handler(app_state: ReplayCoachAppState):
 
                 cancel_event = app_state.start_new_lead_cancel_event()
                 solver = app_state._get_lead_solver()
+                job_reg = str(job.get("regulation") or app_state.active_regulation)
                 import queue as _queue
 
                 sse_q: "_queue.Queue[Optional[Tuple[str, Any]]]" = _queue.Queue()
@@ -2753,42 +3854,43 @@ def make_handler(app_state: ReplayCoachAppState):
 
                 def _run_lead_job() -> None:
                     try:
-                        sse_q.put(("phase", {"job_id": job_id, "phase": "solving"}))
-                        result = solver.solve_90x90_matchup(
-                            trainer_1_paste=job["t1_paste"],
-                            trainer_2_paste=job["t2_paste"],
-                            config=job["config"],
-                            progress_cb=_on_cell,
-                            cancel_event=cancel_event,
-                        )
-                        sse_q.put(("phase", {"job_id": job_id, "phase": "saving"}))
-                        res_dict = result.to_dict()
-                        res_dict["job_id"] = job_id
-                        res_dict["sprites"] = job["sprites"]
-                        res_dict["t1_label"] = job["t1_label"]
-                        res_dict["t2_label"] = job["t2_label"]
-                        res_dict["t1_species"] = job["t1_species"]
-                        res_dict["t2_species"] = job["t2_species"]
-                        res_dict["engine_version"] = EQUITY_ENGINE_VERSION
-                        res_dict["from_vault"] = False
-                        try:
-                            saved_meta = app_state.ots_db.save_lead_lab_run(
-                                t1_name=job["t1_label"],
-                                t2_name=job["t2_label"],
-                                t1_paste=job["t1_paste"],
-                                t2_paste=job["t2_paste"],
-                                preset=job["config"].preset,
-                                result_payload=res_dict,
-                                engine_version=EQUITY_ENGINE_VERSION,
+                        with use_regulation(job_reg):
+                            sse_q.put(("phase", {"job_id": job_id, "phase": "solving"}))
+                            result = solver.solve_90x90_matchup(
+                                trainer_1_paste=job["t1_paste"],
+                                trainer_2_paste=job["t2_paste"],
+                                config=job["config"],
+                                progress_cb=_on_cell,
+                                cancel_event=cancel_event,
                             )
-                            res_dict["vault_run_id"] = saved_meta["run_id"]
-                            res_dict["matchup_hash"] = saved_meta["matchup_hash"]
-                            res_dict["cached_deep_audit_keys"] = saved_meta["cached_deep_audit_keys"]
-                        except Exception:
-                            res_dict["matchup_hash"] = job.get("matchup_hash", "")
-                            res_dict["cached_deep_audit_keys"] = []
-                        job["result"] = res_dict
-                        sse_q.put(("done", res_dict))
+                            sse_q.put(("phase", {"job_id": job_id, "phase": "saving"}))
+                            res_dict = result.to_dict()
+                            res_dict["job_id"] = job_id
+                            res_dict["sprites"] = job["sprites"]
+                            res_dict["t1_label"] = job["t1_label"]
+                            res_dict["t2_label"] = job["t2_label"]
+                            res_dict["t1_species"] = job["t1_species"]
+                            res_dict["t2_species"] = job["t2_species"]
+                            res_dict["engine_version"] = EQUITY_ENGINE_VERSION
+                            res_dict["from_vault"] = False
+                            try:
+                                saved_meta = app_state.ots_db.save_lead_lab_run(
+                                    t1_name=job["t1_label"],
+                                    t2_name=job["t2_label"],
+                                    t1_paste=job["t1_paste"],
+                                    t2_paste=job["t2_paste"],
+                                    preset=job["config"].preset,
+                                    result_payload=res_dict,
+                                    engine_version=EQUITY_ENGINE_VERSION,
+                                )
+                                res_dict["vault_run_id"] = saved_meta["run_id"]
+                                res_dict["matchup_hash"] = saved_meta["matchup_hash"]
+                                res_dict["cached_deep_audit_keys"] = saved_meta["cached_deep_audit_keys"]
+                            except Exception:
+                                res_dict["matchup_hash"] = job.get("matchup_hash", "")
+                                res_dict["cached_deep_audit_keys"] = []
+                            job["result"] = res_dict
+                            sse_q.put(("done", res_dict))
                     except AnalysisCancelledError:
                         sse_q.put(("cancelled", {"job_id": job_id}))
                     except Exception as exc:
@@ -2888,14 +3990,59 @@ def make_handler(app_state: ReplayCoachAppState):
                 self._send_json({"error": f"Invalid JSON: {exc}"}, status=HTTPStatus.BAD_REQUEST)
                 return
 
+            if path == "/api/profile":
+                try:
+                    with app_state.lock:
+                        prof_payload = app_state.update_user_profile(
+                            showdown_nicknames=body.get("showdown_nicknames"),
+                            active_regulation=body.get("active_regulation"),
+                            llm_endpoint=body.get("llm_endpoint"),
+                            llm_model=body.get("llm_model"),
+                            llm_auto_comment=body.get("llm_auto_comment"),
+                        )
+                    self._send_json(prof_payload)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/team-analyzer/analyze":
+                try:
+                    res = app_state.analyze_team_profile(
+                        roster_id=body.get("roster_id"),
+                        paste_text=body.get("paste_text"),
+                        team_name=body.get("team_name"),
+                        top_n=int(body.get("top_n") or 20),
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
             if path == "/api/bo3/preview":
                 try:
+                    use_smp = bool(body.get("use_sample"))
+                    raw_nicks = body.get("my_nicknames")
+                    if raw_nicks is None and not use_smp and body.get("pov_trainer") is None:
+                        raw_nicks = ", ".join(app_state.my_nicknames)
                     preview = app_state.preview_bo3_bundle(
                         replays=body.get("replays") or [],
                         pov_trainer=body.get("pov_trainer"),
-                        use_sample=bool(body.get("use_sample")),
+                        use_sample=use_smp,
+                        my_nicknames=raw_nicks,
                     )
                     self._send_json(preview)
+                except PovResolutionError as exc:
+                    self._send_json(
+                        {
+                            "ok": False,
+                            "error_code": "POV_NICKNAME_MISMATCH",
+                            "error": str(exc),
+                            "detected_players": exc.detected_players,
+                            "provided_nicknames": exc.provided_nicknames,
+                            "game_index": exc.game_index,
+                        },
+                        status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                    )
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
@@ -2909,8 +4056,21 @@ def make_handler(app_state: ReplayCoachAppState):
                         t1_paste_text=body.get("t1_paste_text"),
                         t2_ots_paste_text=body.get("t2_ots_paste_text"),
                         use_sample=bool(body.get("use_sample")),
+                        my_nicknames=body.get("my_nicknames"),
                     )
                     self._send_json(res)
+                except PovResolutionError as exc:
+                    self._send_json(
+                        {
+                            "ok": False,
+                            "error_code": "POV_NICKNAME_MISMATCH",
+                            "error": str(exc),
+                            "detected_players": exc.detected_players,
+                            "provided_nicknames": exc.provided_nicknames,
+                            "game_index": exc.game_index,
+                        },
+                        status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                    )
                 except MissingOTSError as exc:
                     self._send_json(
                         {"ok": False, "missing_ots": True, "error": str(exc)},
@@ -2933,8 +4093,26 @@ def make_handler(app_state: ReplayCoachAppState):
                         active_game_index=int(body.get("active_game_index", 0) or 0),
                         t1_save_meta=body.get("t1_save_meta"),
                         t2_save_meta=body.get("t2_save_meta"),
+                        my_nicknames=body.get("my_nicknames"),
                     )
                     self._send_json(summary)
+                except PovResolutionError as exc:
+                    self._send_json(
+                        {
+                            "ok": False,
+                            "error_code": "POV_NICKNAME_MISMATCH",
+                            "error": str(exc),
+                            "detected_players": exc.detected_players,
+                            "provided_nicknames": exc.provided_nicknames,
+                            "game_index": exc.game_index,
+                        },
+                        status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                    )
+                except MissingTrainer1TeamError as exc:
+                    self._send_json(
+                        {"ok": False, "missing_t1_team": True, "error": str(exc)},
+                        status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                    )
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
@@ -2950,21 +4128,23 @@ def make_handler(app_state: ReplayCoachAppState):
             if path == "/api/rosters/validate":
                 paste_text = str(body.get("paste_text") or "")
                 try:
-                    self._send_json(app_state.ots_db.validate_paste(paste_text))
+                    with use_regulation(app_state.active_regulation):
+                        self._send_json(app_state.ots_db.validate_paste(paste_text))
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
 
             if path == "/api/rosters/infer-from-replay":
                 try:
-                    res = app_state.infer_ots_from_replay(
-                        raw_input=str(body.get("raw_input") or ""),
-                        side=str(body.get("side") or "t2"),
-                        pov_trainer=body.get("pov_trainer"),
-                        use_sample=bool(body.get("use_sample")),
-                        t1_paste_text=body.get("t1_paste_text"),
-                        t2_ots_paste_text=body.get("t2_ots_paste_text"),
-                    )
+                    with use_regulation(app_state.active_regulation):
+                        res = app_state.infer_ots_from_replay(
+                            raw_input=str(body.get("raw_input") or ""),
+                            side=str(body.get("side") or "t2"),
+                            pov_trainer=body.get("pov_trainer"),
+                            use_sample=bool(body.get("use_sample")),
+                            t1_paste_text=body.get("t1_paste_text"),
+                            t2_ots_paste_text=body.get("t2_ots_paste_text"),
+                        )
                     self._send_json(res)
                 except MissingOTSError as exc:
                     self._send_json(
@@ -2977,18 +4157,22 @@ def make_handler(app_state: ReplayCoachAppState):
 
             if path == "/api/rosters":
                 try:
-                    saved = app_state.ots_db.save_roster(
-                        roster_id=str(body.get("roster_id") or "").strip(),
-                        display_name=str(body.get("display_name") or "").strip(),
-                        trainer_hint=str(body.get("trainer_hint") or "").strip(),
-                        paste_text=str(body.get("paste_text") or ""),
-                        team_scope=str(body.get("team_scope") or "own"),
-                        archetype=str(body.get("archetype") or ""),
-                        regulation=str(body.get("regulation") or "Reg M-C"),
-                        source_type=str(body.get("source_type") or ""),
-                        opponent_elo=body.get("opponent_elo"),
-                        notes=str(body.get("notes") or ""),
+                    default_reg_label = (
+                        "Reg M-D" if app_state.active_regulation == "reg_md" else "Reg M-C"
                     )
+                    with use_regulation(app_state.active_regulation):
+                        saved = app_state.ots_db.save_roster(
+                            roster_id=str(body.get("roster_id") or "").strip(),
+                            display_name=str(body.get("display_name") or "").strip(),
+                            trainer_hint=str(body.get("trainer_hint") or "").strip(),
+                            paste_text=str(body.get("paste_text") or ""),
+                            team_scope=str(body.get("team_scope") or "own"),
+                            archetype=str(body.get("archetype") or ""),
+                            regulation=str(body.get("regulation") or default_reg_label),
+                            source_type=str(body.get("source_type") or ""),
+                            opponent_elo=body.get("opponent_elo"),
+                            notes=str(body.get("notes") or ""),
+                        )
                     self._send_json({"ok": True, "saved": saved, "rosters": app_state.ots_db.list_rosters()})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
@@ -3056,14 +4240,30 @@ def make_handler(app_state: ReplayCoachAppState):
 
             if path == "/api/lead-lab/infer-opponent":
                 try:
+                    req_nicks = body.get("my_nicknames")
+                    if req_nicks is None:
+                        req_nicks = ", ".join(app_state.my_nicknames)
                     res = app_state.infer_lead_lab_opponent(
                         replays=body.get("replays") or [],
                         pov_trainer=body.get("pov_trainer"),
                         t1_roster_id=body.get("t1_roster_id"),
                         t1_paste_text=body.get("t1_paste_text"),
                         t2_ots_paste_text=body.get("t2_ots_paste_text"),
+                        my_nicknames=req_nicks,
                     )
                     self._send_json(res)
+                except PovResolutionError as exc:
+                    self._send_json(
+                        {
+                            "ok": False,
+                            "error_code": "POV_NICKNAME_MISMATCH",
+                            "error": str(exc),
+                            "detected_players": exc.detected_players,
+                            "provided_nicknames": exc.provided_nicknames,
+                            "game_index": exc.game_index,
+                        },
+                        status=HTTPStatus.UNPROCESSABLE_ENTITY,
+                    )
                 except MissingOTSError as exc:
                     self._send_json(
                         {"ok": False, "missing_ots": True, "error": str(exc)},
@@ -3182,6 +4382,67 @@ def make_handler(app_state: ReplayCoachAppState):
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
 
+            if path == "/api/telemetry/comment-match":
+                try:
+                    res = app_state.comment_match_turns_llm(
+                        turns=body.get("turns") or body.get("turn_results"),
+                        lang=str(body.get("lang") or "en"),
+                        model=body.get("model"),
+                        base_url=body.get("endpoint"),
+                        allow_fallback=bool(body.get("allow_fallback", True)),
+                        session_id=body.get("session_id"),
+                        game_number=int(body.get("game_number") or 1),
+                        team_folder=body.get("team_folder"),
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/telemetry/comment-turn":
+                try:
+                    res = app_state.comment_single_turn_llm(
+                        turn_data=body.get("turn_data") or {},
+                        lang=str(body.get("lang") or "en"),
+                        model=body.get("model"),
+                        base_url=body.get("endpoint"),
+                        allow_fallback=bool(body.get("allow_fallback", True)),
+                        team_folder=body.get("team_folder"),
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/telemetry/comment-saved-match":
+                try:
+                    res = app_state.comment_saved_telemetry_match_llm(
+                        match_id=str(body.get("match_id") or "").strip(),
+                        team_folder=body.get("team_folder"),
+                        game_number=int(body.get("game_number") or 1),
+                        turn_number=int(body["turn_number"]) if body.get("turn_number") is not None else None,
+                        lang=str(body.get("lang") or "es"),
+                        model=body.get("model"),
+                        base_url=body.get("endpoint"),
+                        allow_fallback=bool(body.get("allow_fallback", True)),
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/telemetry/llm-test":
+                try:
+                    res = app_state.test_local_llm_connection(
+                        base_url=body.get("endpoint"),
+                        model=body.get("model"),
+                        lang=str(body.get("lang") or "es"),
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"ok": False, "available": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     return CoachHTTPHandler
@@ -3213,6 +4474,7 @@ def main() -> None:
         print("\n[Coach Porygon VGC] Shutting down server.", flush=True)
     finally:
         server.server_close()
+        app_state.close()
 
 
 if __name__ == "__main__":

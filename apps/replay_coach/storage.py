@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 import duckdb
 
@@ -65,6 +65,7 @@ class ReplayCoachStorage:
         # Repeated reads/writes in this process are serialized. Thread-local
         # repository cursors can be added later without changing this boundary.
         self._lock = threading.RLock()
+        self._closed = False
         self.connection = duckdb.connect(str(self.db_path))
 
     def execute(self, sql: str, parameters: Optional[list | tuple] = None) -> Any:
@@ -83,8 +84,11 @@ class ReplayCoachStorage:
         return self.execute(sql, parameters).fetchall()
 
     def close(self) -> None:
-        """Close the persistent local DuckDB connection."""
+        """Close the persistent local DuckDB connection idempotently."""
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
             self.connection.close()
 
     def __enter__(self) -> "ReplayCoachStorage":

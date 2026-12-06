@@ -264,7 +264,8 @@ def compute_active_effective_speeds(
     unburden_gate = P_act[..., MonIdx.UNBURDEN_ACTIVE]
     has_status = _clamp(1.0 - P_act[..., MonIdx.STATUS_HEALTHY], 0.0, 1.0)
     is_quick_feet = ((abil_id == float(AbilityID.QUICK_FEET)) * 1.0) * has_status
-    m_abil = (1.0 + weather_spe_gate) * (1.0 + unburden_gate) * (1.0 + 0.5 * is_quick_feet)
+    is_slow_start = ((abil_id == float(AbilityID.SLOW_START)) * 1.0) * ((P_act[..., MonIdx.ACTIVE_TURNS] < 5.0) * 1.0)
+    m_abil = (1.0 + weather_spe_gate) * (1.0 + unburden_gate) * (1.0 + 0.5 * is_quick_feet) * (1.0 - 0.5 * is_slow_start)
     s2 = _floor(s1 * m_abil)
 
     # Choice Scarf (1.5x) & Iron Ball (0.5x) when item_active == 1.0
@@ -568,6 +569,90 @@ def _execute_speed_sorted_entry_abilities(
                         1.0,
                     )
 
+                    # Adrenaline Orb (+1 Spe when hit by Intimidate, consumed + triggers Unburden)
+                    has_adren = (
+                        (P[..., opp_slot, MonIdx.ITEM_ID] == float(ItemID.ADRENALINE_ORB)) * 1.0
+                    ) * P[..., opp_slot, MonIdx.ITEM_ACTIVE]
+                    adren_fires = has_adren * actually_lowered * ((P[..., opp_slot, MonIdx.BOOST_SPE] < 6.0) * 1.0)
+                    P[..., opp_slot, MonIdx.BOOST_SPE] = _clamp(
+                        P[..., opp_slot, MonIdx.BOOST_SPE] + adren_fires * 1.0, -6.0, 6.0
+                    )
+                    P[..., opp_slot, MonIdx.ITEM_ACTIVE] = (
+                        P[..., opp_slot, MonIdx.ITEM_ACTIVE] * (1.0 - adren_fires)
+                    )
+                    P[..., opp_slot, MonIdx.UNBURDEN_ACTIVE] = _clamp(
+                        P[..., opp_slot, MonIdx.UNBURDEN_ACTIVE] + adren_fires * opp_is_unburden,
+                        0.0,
+                        1.0,
+                    )
+
+            # C2. Special Order (Tatsugiri-Mega: +1 SpA on entry / Mega Evolution)
+            fire_sp_order = is_actor * ((abil_id == float(AbilityID.SPECIAL_ORDER)) * 1.0)
+            has_any_sp_order = (
+                float(fire_sp_order.max().item()) > 0.0
+                if (HAS_TORCH and isinstance(fire_sp_order, torch.Tensor))
+                else float(np.max(fire_sp_order)) > 0.0
+            )
+            if has_any_sp_order:
+                P[..., r_slot, MonIdx.BOOST_SPA] = _clamp(
+                    P[..., r_slot, MonIdx.BOOST_SPA] + fire_sp_order * 1.0, -6.0, 6.0
+                )
+
+            # C3. Download (+1 Atk if total foe Def < total foe SpD, else +1 SpA)
+            fire_dl = is_actor * ((abil_id == float(AbilityID.DOWNLOAD)) * 1.0)
+            has_any_dl = (
+                float(fire_dl.max().item()) > 0.0
+                if (HAS_TORCH and isinstance(fire_dl, torch.Tensor))
+                else float(np.max(fire_dl)) > 0.0
+            )
+            if has_any_dl:
+                opp_a_s, opp_b_s = (
+                    (SLOT_TRAINER_2_A, SLOT_TRAINER_2_B)
+                    if r_slot in (SLOT_TRAINER_1_A, SLOT_TRAINER_1_B)
+                    else (SLOT_TRAINER_1_A, SLOT_TRAINER_1_B)
+                )
+                opp_a_al = P[..., opp_a_s, MonIdx.ALIVE_FLAG]
+                opp_b_al = P[..., opp_b_s, MonIdx.ALIVE_FLAG]
+                any_foe = _clamp(opp_a_al + opp_b_al, 0.0, 1.0) * fire_dl
+                sum_def = (
+                    P[..., opp_a_s, MonIdx.STAT_DEF] * opp_a_al
+                    + P[..., opp_b_s, MonIdx.STAT_DEF] * opp_b_al
+                )
+                sum_spd = (
+                    P[..., opp_a_s, MonIdx.STAT_SPD] * opp_a_al
+                    + P[..., opp_b_s, MonIdx.STAT_SPD] * opp_b_al
+                )
+                boost_atk = any_foe * ((sum_def < sum_spd) * 1.0)
+                boost_spa = any_foe * (1.0 - ((sum_def < sum_spd) * 1.0))
+                P[..., r_slot, MonIdx.BOOST_ATK] = _clamp(
+                    P[..., r_slot, MonIdx.BOOST_ATK] + boost_atk * 1.0, -6.0, 6.0
+                )
+                P[..., r_slot, MonIdx.BOOST_SPA] = _clamp(
+                    P[..., r_slot, MonIdx.BOOST_SPA] + boost_spa * 1.0, -6.0, 6.0
+                )
+
+            # C4. Costar (Flamigo: copies active partner's 7 stat stages on entry)
+            fire_costar = is_actor * ((abil_id == float(AbilityID.COSTAR)) * 1.0)
+            has_any_costar = (
+                float(fire_costar.max().item()) > 0.0
+                if (HAS_TORCH and isinstance(fire_costar, torch.Tensor))
+                else float(np.max(fire_costar)) > 0.0
+            )
+            if has_any_costar:
+                ally_slot = (
+                    SLOT_TRAINER_1_B if r_slot == SLOT_TRAINER_1_A else
+                    SLOT_TRAINER_1_A if r_slot == SLOT_TRAINER_1_B else
+                    SLOT_TRAINER_2_B if r_slot == SLOT_TRAINER_2_A else
+                    SLOT_TRAINER_2_A
+                )
+                c_gate = fire_costar * P[..., ally_slot, MonIdx.ALIVE_FLAG]
+                for b_offset in range(7):
+                    b_col = MonIdx.BOOST_START + b_offset
+                    P[..., r_slot, b_col] = (
+                        (1.0 - c_gate) * P[..., r_slot, b_col]
+                        + c_gate * P[..., ally_slot, b_col]
+                    )
+
             # D. Hospitality (Heals ally active slot by floor(HP_MAX * 0.25))
             fire_hosp = is_actor * ((abil_id == float(AbilityID.HOSPITALITY)) * 1.0)
             has_any_hosp = (
@@ -626,7 +711,77 @@ def _execute_speed_sorted_entry_abilities(
                 P[..., r_slot, MonIdx.UNBURDEN_ACTIVE] + seed_fires * is_unb, 0.0, 1.0
             )
 
+    P = _resolve_commander_pairings(P)
     return F, P
+
+
+def _resolve_commander_pairings(P: TensorOrArray) -> TensorOrArray:
+    """Resolve Gen 9 Commander (Tatsugiri + Dondozo) entry pairings and faint releases.
+
+    When an alive uncommanded Dondozo host (`COMMANDED_FORM < -0.5`) shares the active
+    side with an alive Tatsugiri (`ABILITY_ID == AbilityID.COMMANDER` and `COMMANDING_FLAG < 0.5`),
+    Tatsugiri enters Dondozo (`COMMANDING_FLAG = 1.0`), transfers its form code (`1/2/3`)
+    to Dondozo's `COMMANDED_FORM`, and grants Dondozo a `+2` omniboost (`Atk/Def/SpA/SpD/Spe`).
+    If a commanded Dondozo host has fainted, releases Tatsugiri (`COMMANDING_FLAG = 0.0`).
+    """
+    side_pairs = (
+        (SLOT_TRAINER_1_A, SLOT_TRAINER_1_B),
+        (SLOT_TRAINER_2_A, SLOT_TRAINER_2_B),
+    )
+    boost_cols = (
+        MonIdx.BOOST_ATK,
+        MonIdx.BOOST_DEF,
+        MonIdx.BOOST_SPA,
+        MonIdx.BOOST_SPD,
+        MonIdx.BOOST_SPE,
+    )
+    for slot_a, slot_b in side_pairs:
+        for host_slot, tatsu_slot in ((slot_a, slot_b), (slot_b, slot_a)):
+            host_alive = P[..., host_slot, MonIdx.ALIVE_FLAG]
+            tatsu_alive = P[..., tatsu_slot, MonIdx.ALIVE_FLAG]
+            host_uncommanded = (P[..., host_slot, MonIdx.COMMANDED_FORM] < -0.5) * 1.0
+            tatsu_has_commander = (
+                (P[..., tatsu_slot, MonIdx.ABILITY_ID] == float(AbilityID.COMMANDER)) * 1.0
+            )
+            tatsu_not_commanding = (
+                (P[..., tatsu_slot, MonIdx.COMMANDING_FLAG] < 0.5) * 1.0
+            )
+            pair_gate = (
+                host_alive
+                * tatsu_alive
+                * host_uncommanded
+                * tatsu_has_commander
+                * tatsu_not_commanding
+            )
+            tatsu_form_raw = P[..., tatsu_slot, MonIdx.COMMANDED_FORM]
+            tatsu_form = ((tatsu_form_raw > 0.5) * 1.0) * tatsu_form_raw + (
+                (tatsu_form_raw <= 0.5) * 1.0
+            )
+            P[..., tatsu_slot, MonIdx.COMMANDING_FLAG] = _clamp(
+                P[..., tatsu_slot, MonIdx.COMMANDING_FLAG] + pair_gate, 0.0, 1.0
+            )
+            P[..., host_slot, MonIdx.COMMANDED_FORM] = (
+                (1.0 - pair_gate) * P[..., host_slot, MonIdx.COMMANDED_FORM]
+                + pair_gate * tatsu_form
+            )
+            for b_col in boost_cols:
+                P[..., host_slot, b_col] = _clamp(
+                    P[..., host_slot, b_col] + pair_gate * 2.0, -6.0, 6.0
+                )
+
+            # Release Tatsugiri if its partner Dondozo host fainted
+            tatsu_was_cmd = (P[..., tatsu_slot, MonIdx.COMMANDING_FLAG] > 0.5) * 1.0
+            host_is_commanded_fainted = (
+                (P[..., host_slot, MonIdx.ALIVE_FLAG] < 0.5)
+                * ((P[..., host_slot, MonIdx.COMMANDED_FORM] > 0.5) * 1.0)
+                * ((P[..., host_slot, MonIdx.ABILITY_ID] != float(AbilityID.COMMANDER)) * 1.0)
+            )
+            release_gate = tatsu_was_cmd * host_is_commanded_fainted
+            P[..., tatsu_slot, MonIdx.COMMANDING_FLAG] = (
+                P[..., tatsu_slot, MonIdx.COMMANDING_FLAG] * (1.0 - release_gate)
+            )
+
+    return P
 
 
 # =====================================================================
@@ -693,11 +848,17 @@ def execute_barrier1_switches(
             persist_mask = persist_mask.to(P.device)
 
     for act_slot, bench_slot, c_grid, target_c in switch_specs:
+        is_cmd_host = (
+            (P[..., act_slot, MonIdx.COMMANDED_FORM] > 0.5)
+            & (P[..., act_slot, MonIdx.ABILITY_ID] != float(AbilityID.COMMANDER))
+        ) * 1.0
         sw_gate = (
             ((c_grid == target_c) * 1.0)
             * P[..., act_slot, MonIdx.ALIVE_FLAG]
             * P[..., bench_slot, MonIdx.ALIVE_FLAG]
             * (1.0 - P[..., act_slot, MonIdx.MUST_RECHARGE])
+            * (1.0 - P[..., act_slot, MonIdx.COMMANDING_FLAG])
+            * (1.0 - is_cmd_host)
         )
         if HAS_TORCH and isinstance(sw_gate, torch.Tensor):
             if float(sw_gate.max().item()) <= 0.0:
@@ -746,10 +907,21 @@ def execute_barrier1_switches(
         # Entry Hazard: Toxic Spikes resolution on newly switched-in active slot
         _apply_toxic_spikes_to_fixed_slot(F, P, act_slot, sw_gate)
 
-    sw_t1a = (((c_t1a == CHOICE_SWITCH_BENCH1) | (c_t1a == CHOICE_SWITCH_BENCH2)) * 1.0) * (1.0 - P[..., SLOT_TRAINER_1_A, MonIdx.MUST_RECHARGE])
-    sw_t1b = (((c_t1b == CHOICE_SWITCH_BENCH1) | (c_t1b == CHOICE_SWITCH_BENCH2)) * 1.0) * (1.0 - P[..., SLOT_TRAINER_1_B, MonIdx.MUST_RECHARGE])
-    sw_t2a = (((c_t2a == CHOICE_SWITCH_BENCH1) | (c_t2a == CHOICE_SWITCH_BENCH2)) * 1.0) * (1.0 - P[..., SLOT_TRAINER_2_A, MonIdx.MUST_RECHARGE])
-    sw_t2b = (((c_t2b == CHOICE_SWITCH_BENCH1) | (c_t2b == CHOICE_SWITCH_BENCH2)) * 1.0) * (1.0 - P[..., SLOT_TRAINER_2_B, MonIdx.MUST_RECHARGE])
+    def _slot_can_voluntary_switch(slot: int) -> TensorOrArray:
+        is_cmd_host = (
+            (P[..., slot, MonIdx.COMMANDED_FORM] > 0.5)
+            & (P[..., slot, MonIdx.ABILITY_ID] != float(AbilityID.COMMANDER))
+        ) * 1.0
+        return (
+            (1.0 - P[..., slot, MonIdx.MUST_RECHARGE])
+            * (1.0 - P[..., slot, MonIdx.COMMANDING_FLAG])
+            * (1.0 - is_cmd_host)
+        )
+
+    sw_t1a = (((c_t1a == CHOICE_SWITCH_BENCH1) | (c_t1a == CHOICE_SWITCH_BENCH2)) * 1.0) * _slot_can_voluntary_switch(SLOT_TRAINER_1_A)
+    sw_t1b = (((c_t1b == CHOICE_SWITCH_BENCH1) | (c_t1b == CHOICE_SWITCH_BENCH2)) * 1.0) * _slot_can_voluntary_switch(SLOT_TRAINER_1_B)
+    sw_t2a = (((c_t2a == CHOICE_SWITCH_BENCH1) | (c_t2a == CHOICE_SWITCH_BENCH2)) * 1.0) * _slot_can_voluntary_switch(SLOT_TRAINER_2_A)
+    sw_t2b = (((c_t2b == CHOICE_SWITCH_BENCH1) | (c_t2b == CHOICE_SWITCH_BENCH2)) * 1.0) * _slot_can_voluntary_switch(SLOT_TRAINER_2_B)
 
     if HAS_TORCH and isinstance(P, torch.Tensor):
         switched_mask = torch.stack([sw_t1a, sw_t1b, sw_t2a, sw_t2b], dim=-1)
@@ -1376,6 +1548,8 @@ def execute_pre_attack_phases(
         else:
             lead_trig = np.ones((B1, B2, 4), dtype=np.float32)
         F, P = _execute_speed_sorted_entry_abilities(F, P, lead_trig, tables)
+    else:
+        P = _resolve_commander_pairings(P)
 
     F, P, M_moves, switched_mask = execute_barrier1_switches(
         F, P, M_moves, trainer_1_choices, trainer_2_choices, tables

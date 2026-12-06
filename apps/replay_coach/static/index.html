@@ -46,9 +46,9 @@
         <span class="nav-ico" aria-hidden="true">📊</span>
         <span id="lbl-nav-analytics">Analítica</span>
       </button>
-      <button class="hub-nav-pill hub-nav-violet" id="nav-hub-md-scout" data-hub-nav="md-scout" type="button">
-        <span class="nav-ico" aria-hidden="true">🔮</span>
-        <span id="lbl-nav-md-scout">Reg M-D</span>
+      <button class="hub-nav-pill hub-nav-violet" id="nav-hub-team-analyzer" data-hub-nav="team-analyzer" type="button">
+        <span class="nav-ico" aria-hidden="true">🧬</span>
+        <span id="lbl-nav-team-analyzer">Equipo</span>
       </button>
       <button class="hub-nav-pill hub-nav-teal" id="nav-hub-team-db" data-hub-nav="team-db" type="button">
         <span class="nav-ico" aria-hidden="true">🗄</span>
@@ -57,6 +57,11 @@
     </nav>
 
     <div class="topbar-controls">
+      <button class="hw-chip llm-pill-btn" id="llm-status-pill" type="button" title="Configurar y probar LLM Local (Ollama / Witness)"><span class="llm-dot" id="llm-status-dot"></span><span id="llm-status-label">LLM ...</span></button>
+      <select id="global-regulation-select" class="prep-select-sm" title="Regulation Source of Truth (DuckDB)" aria-label="Active Regulation">
+        <option value="reg_md" selected>Reg M-D</option>
+        <option value="reg_mc">Reg M-C</option>
+      </select>
       <div class="seg-group" aria-label="Language">
         <button class="seg-btn active" id="btn-lang-es" type="button">ES</button>
         <button class="seg-btn" id="btn-lang-en" type="button">EN</button>
@@ -119,13 +124,13 @@
         </div>
         <div class="home-hero-overlay">
           <div class="home-hero-badges">
-            <span class="cyber-pill cyan-pill">POKÉMON CHAMPIONS · REG M-C</span>
+            <span class="cyber-pill cyan-pill" id="home-reg-pill">POKÉMON CHAMPIONS · REG M-D</span>
             <span class="cyber-pill gold-pill" id="home-hw-pill">TENSOR CORE READY</span>
             <span class="cyber-pill slate-pill" id="home-db-pill">DuckDB OTS</span>
           </div>
           <h1 class="home-hero-title" id="lbl-home-title">Coach Porygon VGC — Command Hub</h1>
           <p class="home-hero-sub" id="lbl-home-sub">
-            Suite competitiva local de Regulation M-C: tablas móviles offline Base64, auditoría Bo3 con Equilibrio de Nash / IEDS y Laboratorio Turno 1 de 90×90 modos.
+            Suite competitiva local para Pokémon Champions: tablas móviles offline Base64, analizador de equipo, auditoría Bo3 con Equilibrio de Nash / IEDS y Laboratorio Turno 1 de 90×90 modos.
           </p>
         </div>
       </div>
@@ -144,7 +149,7 @@
           </p>
           <div class="cta-footer">
             <span class="cta-meta" id="lbl-cta1-meta">1-Click HTML móvil Base64 · Cero IA</span>
-            <span class="cta-arrow" aria-hidden="true">Abrir &rarr;</span>
+            <span class="cta-arrow" id="lbl-cta1-arrow" aria-hidden="true">Abrir &rarr;</span>
           </div>
         </button>
 
@@ -160,7 +165,7 @@
           </p>
           <div class="cta-footer">
             <span class="cta-meta" id="lbl-cta2-meta">1-Click HTML móvil Base64 · Cero IA</span>
-            <span class="cta-arrow" aria-hidden="true">Abrir &rarr;</span>
+            <span class="cta-arrow" id="lbl-cta2-arrow" aria-hidden="true">Abrir &rarr;</span>
           </div>
         </button>
 
@@ -176,7 +181,7 @@
           </p>
           <div class="cta-footer">
             <span class="cta-meta" id="lbl-cta3-meta">Reproductor Showdown + Explicación VGC/Científica</span>
-            <span class="cta-arrow" aria-hidden="true">Abrir &rarr;</span>
+            <span class="cta-arrow" id="lbl-cta3-arrow" aria-hidden="true">Abrir &rarr;</span>
           </div>
         </button>
 
@@ -192,7 +197,7 @@
           </p>
           <div class="cta-footer">
             <span class="cta-meta" id="lbl-cta4-meta">Heatmap 15×15 en vivo + Drilldown 6×6 + Audit K=128</span>
-            <span class="cta-arrow" aria-hidden="true">Simular &rarr;</span>
+            <span class="cta-arrow" id="lbl-cta4-arrow" aria-hidden="true">Simular &rarr;</span>
           </div>
         </button>
 
@@ -208,23 +213,23 @@
           </p>
           <div class="cta-footer">
             <span class="cta-meta" id="lbl-cta5-meta">Guía paso a paso + Carpetas locales en data/telemetry/</span>
-            <span class="cta-arrow" aria-hidden="true">Explorar &rarr;</span>
+            <span class="cta-arrow" id="lbl-cta5-arrow" aria-hidden="true">Explorar &rarr;</span>
           </div>
         </button>
 
-        <!-- Card 6: Regulation M-D Meta Scout (Offline Base64 HTML) -->
-        <button class="cta-card cta-violet" id="cta-card-md-scout" type="button">
+        <!-- Card 6: Interactive Team Analyzer (Stats, Type Matrix & Threats) -->
+        <button class="cta-card cta-violet" id="cta-card-team-analyzer" type="button">
           <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">🔮</span>
-            <span class="cta-badge" id="lbl-cta6-badge">PREVIEW M-D · HTML BASE64 OFFLINE</span>
+            <span class="cta-icon-box" aria-hidden="true">🧬</span>
+            <span class="cta-badge" id="lbl-cta6-badge">ANALIZADOR DE EQUIPO · HTML OFFLINE</span>
           </div>
-          <h2 class="cta-title" id="lbl-cta6-title">Scout del Meta Regulation M-D</h2>
+          <h2 class="cta-title" id="lbl-cta6-title">Analizador de Equipo &amp; Cobertura</h2>
           <p class="cta-desc" id="lbl-cta6-desc">
-            Tier List proyectada combinando los añadidos oficiales confirmados de Regulation M-D y la ola de pronóstico comunitario, cruzados contra equipos reales Top Cut de DuckDB (incl. LAIC 2027).
+            Evalúa tus stats Lv.50 (66 SP / Base vs. Mega), matriz defensiva de 18 tipos con habilidades, cobertura ofensiva STAB, checklist de roles y amenazas del Top 20 meta.
           </p>
           <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta6-meta">Confirmados vs. Rumor · 6 Blueprints DuckDB · 1-Click HTML</span>
-            <span class="cta-arrow" aria-hidden="true">Explorar &rarr;</span>
+            <span class="cta-meta" id="lbl-cta6-meta">18 Tipos + Habilidades · Top 20 Meta · 1-Click HTML Base64</span>
+            <span class="cta-arrow" id="lbl-cta6-arrow" aria-hidden="true">Analizar &rarr;</span>
           </div>
         </button>
 
@@ -236,11 +241,11 @@
           </div>
           <h2 class="cta-title" id="lbl-cta7-title">Base de Equipos &amp; Rivales</h2>
           <p class="cta-desc" id="lbl-cta7-desc">
-            Administra por separado tus propios equipos y los equipos rivales encontrados en Showdown (anonimizados con Elo), busca por arquetipo, regulación o Pokémon y envíalos en 1 click a Lead Lab o Prep.
+            Administra por separado tus propios equipos y equipos rivales de Showdown (nombres reales guardados solo localmente en DuckDB), filtra por arquetipo/Elo y envíalos a Lead Lab o Prep.
           </p>
           <div class="cta-footer">
             <span class="cta-meta" id="lbl-cta7-meta">Filtro por Arquetipo · Regulación · Elo Showdown</span>
-            <span class="cta-arrow" aria-hidden="true">Explorar &rarr;</span>
+            <span class="cta-arrow" id="lbl-cta7-arrow" aria-hidden="true">Explorar &rarr;</span>
           </div>
         </button>
       </div>
@@ -270,6 +275,13 @@
       <!-- 1A. Replay Dropzone / Loaded Match Strip -->
       <div class="panel">
         <div class="panel-body replay-panel-body">
+          <div class="match-meta-bar setup-nicknames-row" id="setup-nicknames-bar">
+            <label class="field-inline setup-nick-field">
+              <strong id="lbl-my-nicknames">Tus Nicknames de Showdown:</strong>
+              <input type="text" id="setup-my-nicknames" class="grow" placeholder="Ej: treces_gc, MiAltLadder (separados por coma)" autocomplete="off" />
+            </label>
+            <span class="muted-xs setup-privacy-note" id="lbl-nickname-privacy-note">Guardados localmente en DuckDB (sin anonimizar ni subir a la nube).</span>
+          </div>
           <div class="dropzone" id="replay-dropzone">
             <div class="dropzone-title" id="lbl-dropzone-title">Arrastra aquí 1 a 3 Replays (Bo1 o serie Bo3: .html, .log, .txt)</div>
             <div class="muted-sm" id="lbl-dropzone-sub">Sube Game 1, Game 2 y Game 3 juntos para combinar todas las pistas de daño y velocidad en un solo 66-SP rival</div>
@@ -396,6 +408,8 @@
                   <span class="muted-xs" id="t2-solver-meta-sub"></span>
                 </div>
                 <div class="btn-row">
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-toggle-sliders" type="button">🎚️ Sliders SP</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-edit-inferred" type="button">✏️ Editar Sets</button>
                   <button class="btn btn-ghost btn-xs" id="btn-t2-autofill-all" type="button">Auto-Completar</button>
                   <button class="btn btn-ghost btn-xs" id="btn-t2-save-ephemeral" type="button">Guardar en Biblioteca</button>
                 </div>
@@ -499,6 +513,8 @@
       <span id="autopause-toast-text">Replay pausado en un turno clave.</span>
       <button class="btn btn-greatball" id="btn-resume-replay" type="button">Continuar ▶</button>
     </div>
+
+    <div class="llm-live-banner" id="review-llm-banner" style="display:none"></div>
 
     <main class="review-grid">
       <section class="panel player-panel" id="review-player-panel">
@@ -883,6 +899,7 @@
             <input type="text" id="analytics-new-team-input" class="analytics-folder-input" placeholder="Nueva carpeta (ej. mi_equipo_v1)" autocomplete="off" />
             <button class="btn btn-emerald" id="btn-analytics-create-team" type="button">+ Crear</button>
           </div>
+          <a class="btn btn-ghost" id="btn-analytics-export-csv" href="/api/telemetry/export-csv?team=all" download="CoachPorygon_Telemetry.csv">⬇ CSV</a>
           <button class="btn btn-ghost" id="btn-analytics-toggle-guide" type="button">? Cómo funciona</button>
           <button class="btn btn-ghost" id="btn-refresh-analytics" type="button">Actualizar</button>
         </div>
@@ -915,25 +932,46 @@
   </section>
 
   <!-- ================================================================== -->
-  <!-- DEDICATED VIEW: REGULATION M-D META SCOUT (BASE64 HTML)            -->
+  <!-- DEDICATED VIEW: INTERACTIVE TEAM ANALYZER & OFFLINE BASE64 EXPORT  -->
   <!-- ================================================================== -->
-  <section class="studio-view" id="view-md-scout">
+  <section class="studio-view" id="view-team-analyzer">
     <div class="prep-wrap">
       <div class="prep-toolbar panel">
         <div class="prep-toolbar-row">
           <div class="prep-toolbar-group">
-            <button class="btn btn-ghost" id="btn-md-scout-back" type="button">&larr; Hub</button>
-            <strong class="prep-heading" id="lbl-md-scout-heading">🔮 Scout del Meta Regulation M-D (HTML Offline Base64)</strong>
+            <button class="btn btn-ghost" id="btn-ta-back" type="button">&larr; Hub</button>
+            <strong class="prep-heading" id="lbl-ta-heading">🧬 Analizador de Equipo (Stats, Tipos &amp; Meta)</strong>
           </div>
           <div class="prep-toolbar-group">
-            <a class="btn btn-greatball" id="btn-md-scout-download" href="/api/reg-md-scout?download=1">
-              <span id="lbl-md-scout-download">⬇ Descargar HTML Offline</span>
-            </a>
+            <select id="ta-roster-select" class="prep-select" title="Equipo guardado en DuckDB"></select>
+            <button class="btn btn-ghost" id="btn-ta-toggle-paste" type="button">Pegar 66-SP</button>
+            <select id="ta-topn-select" class="prep-select-sm" title="Amenazas Top N DuckDB">
+              <option value="20" selected>Top 20 Meta</option>
+              <option value="35">Top 35 Meta</option>
+              <option value="50">Top 50 Meta</option>
+            </select>
+            <button class="btn btn-greatball" id="btn-ta-analyze" type="button">
+              <span id="lbl-ta-analyze">Analizar</span>
+            </button>
+            <button class="btn btn-ghost" id="btn-ta-download-html" type="button">
+              <span id="lbl-ta-download">⬇ HTML Offline</span>
+            </button>
           </div>
         </div>
+        <div class="prep-paste-drawer" id="ta-paste-drawer" style="display:none">
+          <input type="text" id="ta-paste-name" class="prep-name-input" placeholder="Nombre del equipo (ej. Rain Archaludon v2)" />
+          <textarea id="ta-paste-input" rows="5" placeholder="Pega cualquier Showdown Paste 66-SP o OTS (1 a 6 Pokémon)..."></textarea>
+        </div>
+        <div class="prep-status-row">
+          <span class="muted-xs" id="ta-status-msg">Selecciona un equipo DuckDB o pega tu paste para analizar debilidades, coberturas y amenazas meta.</span>
+          <span class="tag-neutral" id="ta-meta-pill" style="display:none"></span>
+        </div>
       </div>
-      <div class="panel prep-stage-panel">
-        <iframe id="md-scout-iframe" class="prep-iframe" src="about:blank" title="Regulation M-D Meta Scout Report"></iframe>
+
+      <div id="ta-dashboard-body" class="ta-dashboard-body">
+        <div class="panel" style="padding:22px;text-align:center">
+          <span class="muted-sm">Selecciona un equipo para cargar el análisis completo...</span>
+        </div>
       </div>
     </div>
   </section>
@@ -947,7 +985,7 @@
         <div class="hero-copy">
           <div class="hero-title" id="lbl-tdb-title">🗄 Base de Equipos &amp; Rivales (DuckDB)</div>
           <div class="muted-sm" id="lbl-tdb-sub">
-            Bases separadas entre tus equipos propios y equipos rivales de Showdown (anonimizados con leyenda de Elo). Filtra por arquetipo, regulación o Pokémon.
+            Bases separadas entre tus equipos propios y equipos rivales de Showdown (nombres reales guardados solo localmente en DuckDB). Filtra por arquetipo, regulación o Pokémon.
           </div>
         </div>
         <div class="hero-cta-group">
@@ -970,8 +1008,8 @@
             </select>
             <input type="text" id="tdb-imp-name" class="grow" placeholder="Nombre del equipo (ej. Char-Y Sun v5 o Showdown Rival)..." />
             <select id="tdb-imp-reg" class="prep-select-sm" title="Regulación">
+              <option value="Reg M-D" selected>Reg M-D</option>
               <option value="Reg M-C">Reg M-C</option>
-              <option value="Reg M-D">Reg M-D</option>
               <option value="Custom">Custom</option>
             </select>
             <select id="tdb-imp-arch" class="prep-select-sm" title="Arquetipo">
@@ -1001,9 +1039,9 @@
       <div class="panel">
         <div class="panel-body tdb-toolbar">
           <div class="seg-group" id="tdb-scope-tabs" role="tablist" aria-label="Database split">
-            <button class="seg-btn active" data-tdb-scope="own" id="btn-tdb-scope-own" type="button">🏠 Mis Equipos (<span id="tdb-count-own">0</span>)</button>
-            <button class="seg-btn" data-tdb-scope="rival" id="btn-tdb-scope-rival" type="button">🛡 Rivales Showdown (<span id="tdb-count-rival">0</span>)</button>
-            <button class="seg-btn" data-tdb-scope="all" id="btn-tdb-scope-all" type="button">📚 Todos (<span id="tdb-count-all">0</span>)</button>
+            <button class="seg-btn active" data-tdb-scope="own" id="btn-tdb-scope-own" type="button"><span id="lbl-tdb-scope-own">🏠 Mis Equipos</span> (<span id="tdb-count-own">0</span>)</button>
+            <button class="seg-btn" data-tdb-scope="rival" id="btn-tdb-scope-rival" type="button"><span id="lbl-tdb-scope-rival">🛡 Rivales Showdown</span> (<span id="tdb-count-rival">0</span>)</button>
+            <button class="seg-btn" data-tdb-scope="all" id="btn-tdb-scope-all" type="button"><span id="lbl-tdb-scope-all">📚 Todos</span> (<span id="tdb-count-all">0</span>)</button>
           </div>
           <div class="tdb-filters-row">
             <input type="text" id="tdb-search-input" class="ll-vault-search-input" placeholder="Buscar Pokémon, nombre o nota (ej. Incineroar, Charizard)..." autocomplete="off" />
@@ -1022,6 +1060,55 @@
       <div class="tdb-cards-grid" id="tdb-cards-grid"></div>
     </div>
   </section>
+
+  <!-- Interactive Local LLM (Ollama / Witness) Control Drawer Modal -->
+  <div class="modal-backdrop" id="llm-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="lbl-llm-modal-title">
+    <div class="modal-card llm-modal-card">
+      <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="panel-title" id="lbl-llm-modal-title">🤖 Conexión &amp; Ajustes LLM Local (Ollama)</span>
+          <span class="tag-neutral" id="llm-modal-badge">...</span>
+        </div>
+        <button class="btn btn-ghost" id="btn-close-llm-modal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="panel-body modal-body">
+        <p class="muted-sm" id="lbl-llm-modal-desc" style="margin:0 0 10px 0">
+          El LLM local redacta insights tácticos turno a turno anclados al Testigo del Tensor Core y al contrato VGC. Si Ollama no responde, el motor Witness determinista toma el relevo automáticamente.
+        </p>
+
+        <div class="llm-form-grid">
+          <label class="llm-field">
+            <span class="muted-xs" id="lbl-llm-endpoint">Endpoint Ollama / OpenAI-Compatible URL</span>
+            <input type="text" id="llm-endpoint-input" placeholder="http://127.0.0.1:11434" autocomplete="off" />
+          </label>
+          <div class="llm-field-row">
+            <label class="llm-field" style="flex:1">
+              <span class="muted-xs" id="lbl-llm-model">Modelo detectado (/api/tags)</span>
+              <select id="llm-model-select"></select>
+            </label>
+            <label class="llm-field" style="flex:1">
+              <span class="muted-xs" id="lbl-llm-model-custom">O nombre exacto de modelo</span>
+              <input type="text" id="llm-model-custom" placeholder="qwen2.5:3b-instruct" autocomplete="off" />
+            </label>
+          </div>
+          <label class="check-inline" style="margin-top:4px">
+            <input type="checkbox" id="chk-llm-auto-comment" checked />
+            <span id="lbl-llm-auto-comment">Auto-generar insights AI al terminar análisis Bo3</span>
+          </label>
+        </div>
+
+        <div class="modal-actions" style="margin-top:12px">
+          <button class="btn btn-greatball" id="btn-llm-test" type="button">⚡ Probar Conexión &amp; Prompt</button>
+          <button class="btn btn-emerald" id="btn-llm-save" type="button">💾 Guardar en DuckDB</button>
+          <button class="btn btn-ghost" id="btn-llm-refresh" type="button">🔄 Refrescar Modelos</button>
+        </div>
+
+        <div class="muted-xs" id="llm-modal-status" style="margin-top:8px"></div>
+        <div class="llm-test-result-box" id="llm-test-result-box" style="display:none"></div>
+        <div class="llm-offline-help" id="llm-offline-help" style="display:none"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Bug Report Modal -->
   <div class="modal-backdrop" id="bug-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="lbl-bug-modal-title">

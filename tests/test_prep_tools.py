@@ -22,11 +22,14 @@ import tempfile
 import unittest
 
 from apps.replay_coach.server import ReplayCoachAppState
+from engine.db_registry import use_regulation
 from engine.prep_tools import (
     build_damage_matrix_html,
     build_damage_matrix_payload,
     build_speed_tiers_html,
     build_speed_tiers_payload,
+    build_team_analyzer_html,
+    build_team_analyzer_payload,
     calc_champions_hp,
     calc_champions_stat,
     get_top_n_meta_snapshot,
@@ -386,6 +389,111 @@ class TestPrepToolsAndLaunchers(unittest.TestCase):
                 self.assertIn(b"Garchomp-Mega-Z", cached_dmg["html_bytes"])
             finally:
                 app_state.ots_db.conn.close()
+
+    def test_08_team_analyzer_payload_abilities_and_offline_html(self) -> None:
+        """Team Analyzer computes 66-SP stats, ability immunities, 18-type matrices & Base64 HTML under Reg M-C/M-D."""
+        team_paste = (
+            "Rotom-Wash @ Sitrus Berry\nAbility: Levitate\nEVs: 252 HP / 128 Def / 128 SpD\nCalm Nature\n"
+            "- Hydro Pump\n- Thunderbolt\n- Will-O-Wisp\n- Protect\n\n"
+            "Vaporeon @ Leftovers\nAbility: Water Absorb\nEVs: 252 HP / 128 Def / 128 SpD\nBold Nature\n"
+            "- Muddy Water\n- Ice Beam\n- Yawn\n- Protect\n\n"
+            "Chandelure @ Focus Sash\nAbility: Flash Fire\nEVs: 4 HP / 252 SpA / 252 Spe\nTimid Nature\n"
+            "- Heat Wave\n- Shadow Ball\n- Trick Room\n- Protect\n\n"
+            "Charizard @ Charizardite Y\nAbility: Blaze\nEVs: 4 HP / 252 SpA / 252 Spe\nTimid Nature\n"
+            "- Heat Wave\n- Air Slash\n- Solar Beam\n- Protect\n"
+        )
+        for reg_id in ("reg_mc", "reg_md"):
+            with use_regulation(reg_id):
+                payload = build_team_analyzer_payload(team_paste, team_name="Immunity Core", top_n=20)
+                self.assertEqual(payload.regulation, reg_id)
+                self.assertEqual(len(payload.pokemon), 4)
+                self.assertEqual(len(payload.defensive_matrix), 18)
+                self.assertEqual(len(payload.offensive_matrix), 18)
+
+                ground_row = next(r for r in payload.defensive_matrix if r["type"] == "Ground")
+                # Slot 0 Rotom-Wash has Levitate -> 0.0x Ground immunity; Slot 3 Base Charizard Flying -> 0.0x
+                self.assertEqual(ground_row["multipliers"][0], 0.0)
+                self.assertEqual(ground_row["multipliers"][3], 0.0)
+
+                water_row = next(r for r in payload.defensive_matrix if r["type"] == "Water")
+                # Slot 1 Vaporeon has Water Absorb -> 0.0x Water immunity
+                self.assertEqual(water_row["multipliers"][1], 0.0)
+
+                fire_row = next(r for r in payload.defensive_matrix if r["type"] == "Fire")
+                # Slot 2 Chandelure has Flash Fire -> 0.0x Fire immunity
+                self.assertEqual(fire_row["multipliers"][2], 0.0)
+
+                html_doc, html_payload = build_team_analyzer_html(team_paste, team_name="Immunity Core", top_n=20, lang="es")
+                self.assertEqual(len(html_payload.pokemon), 4)
+                self.assertNotIn("<script src=", html_doc.lower())
+                self.assertIn("data:image/png;base64,", html_doc)
+
+        with tempfile.TemporaryDirectory() as td:
+            app_state = ReplayCoachAppState(
+                preload_sample=False,
+                db_path=Path(td) / "ta_test.duckdb",
+                device="cpu",
+            )
+            try:
+                res = app_state.generate_prep_tool(
+                    kind="team_analyzer",
+                    paste_text=team_paste,
+                    team_name="Immunity Core",
+                    top_n=20,
+                    lang="en",
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["kind"], "team_analyzer")
+                cached = app_state.get_prep_tool_cached(res["token"])
+                self.assertIsNotNone(cached)
+            finally:
+                app_state.close()
+
+    def test_09_reg_md_ladder_seed_fairy_aura_and_dynamic_headers(self) -> None:
+        """Reg M-D hydrates Top-30 ladder_seed.json, activates Fairy Aura calcs, and renders Reg M-D headers."""
+        from engine.db_registry import use_regulation
+        from engine.prep_tools.meta_snapshot import _SNAPSHOT_CACHE, get_top_n_meta_snapshot
+
+        _SNAPSHOT_CACHE.clear()
+        floette_paste = (
+            "Floette-Eternal @ Floettite\nAbility: Flower Veil\nEVs: 164 HP / 4 Def / 252 SpA / 4 SpD / 84 Spe\nModest Nature\n"
+            "- Light of Ruin\n- Dazzling Gleam\n- Psychic\n- Protect\n\n"
+            "Sylveon @ Choice Specs\nAbility: Pixilate\nEVs: 252 HP / 4 Def / 252 SpA\nModest Nature\n"
+            "- Hyper Voice\n- Moonblast\n- Shadow Ball\n- Quick Attack\n"
+        )
+        solo_sylveon_paste = (
+            "Sylveon @ Choice Specs\nAbility: Pixilate\nEVs: 252 HP / 4 Def / 252 SpA\nModest Nature\n"
+            "- Hyper Voice\n- Moonblast\n- Shadow Ball\n- Quick Attack\n"
+        )
+
+        with use_regulation("reg_md"):
+            snap_md = get_top_n_meta_snapshot(top_n=30)
+            self.assertEqual(len(snap_md.entries), 30)
+            species_md = [e.species for e in snap_md.entries]
+            self.assertEqual(species_md[0], "Rillaboom")
+            self.assertEqual(species_md[1], "Heatran")
+            for staple in ("Regidrago", "Floette-Mega", "Dondozo", "Terrakion"):
+                self.assertIn(staple, species_md)
+
+            dmg_aura = build_damage_matrix_payload(floette_paste, team_name="Floette Aura", top_n=10)
+            dmg_no_aura = build_damage_matrix_payload(solo_sylveon_paste, team_name="Solo Sylv", top_n=10)
+            def_idx_a = next(i for i, d in enumerate(dmg_aura.data["defenders"]) if d["species"] == "Garchomp")
+            def_idx_b = next(i for i, d in enumerate(dmg_no_aura.data["defenders"]) if d["species"] == "Garchomp")
+            entry_a = dmg_aura.data["calcLut"]["base:sylveon_1_moonblast"][def_idx_a]["min0"]
+            entry_b = dmg_no_aura.data["calcLut"]["base:sylveon_0_moonblast"][def_idx_b]["min0"]
+            rid_a = entry_a if isinstance(entry_a, int) else entry_a["_"]
+            rid_b = entry_b if isinstance(entry_b, int) else entry_b["_"]
+            self.assertGreater(dmg_aura.data["rollPool"][rid_a][0], dmg_no_aura.data["rollPool"][rid_b][15])
+
+            sp_html_md, _ = build_speed_tiers_html(floette_paste, team_name="Floette Aura", top_n=10, lang="en")
+            dm_html_md, _ = build_damage_matrix_html(floette_paste, team_name="Floette Aura", top_n=10, lang="es")
+            self.assertIn("Reg M-D Speed Tiers", sp_html_md)
+            self.assertIn("Matriz de Daño y KO Reg M-D", dm_html_md)
+            self.assertIn("applyAssaultVest", dm_html_md)
+
+        with use_regulation("reg_mc"):
+            sp_html_mc, _ = build_speed_tiers_html(CHAR_Y_PASTE_PATH.read_text(encoding="utf-8"), team_name="char_y_v4", top_n=10, lang="en")
+            self.assertIn("Reg M-C Speed Tiers", sp_html_mc)
 
 
 if __name__ == "__main__":
