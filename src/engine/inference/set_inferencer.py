@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Zero-AI Open Team Sheet (OTS) 66-SP Mathematical Constraint Solver (Bo1 & Bo3).
+"""Zero-AI Open & Closed Team Sheet (OTS/CTS) 66-SP Constraint Solver (Bo1 & Bo3).
 
-Enforces official VGC Open Team Sheet discipline across both single-game (Bo1) and
-Best-of-3 (Bo3) series in Pokémon Champions Regulation M-C:
+Supports both Bo1 Closed Team Sheet (CTS) synthesis and Bo3 Open Team Sheet (OTS)
+clamping in Pokémon Champions (Regulation M-C & Regulation M-D):
 - Requires complete opponent OTS metadata (Species, Item, Ability, Nature, 4 Moves),
   extracted automatically from Showdown `|showteam|` wire logs or supplied as an
   EV-less OTS paste. Raises `MissingOTSError` if OTS metadata is missing.
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+import json
 import math
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -45,7 +46,6 @@ from engine.db_registry import VGCDataRegistry, get_registry
 from engine.parser.models import (
     DamageObservation,
     HpTickObservation,
-    ParsedBattle,
     ParsedPokemon,
     SpeedObservation,
     StatSpread,
@@ -89,6 +89,26 @@ class MissingOTSError(ValueError):
 
 def _norm_id(text: str) -> str:
     return "".join(ch for ch in (text or "").lower() if ch.isalnum())
+
+
+def _parse_move_accuracy(raw_acc: Any) -> float:
+    """Parse DuckDB/Showdown move accuracy (`True`, JSON `'true'`, int, or str) safely."""
+    if raw_acc is True or raw_acc is None:
+        return 100.0
+    if isinstance(raw_acc, str):
+        s = raw_acc.strip().lower()
+        if not s or s == "true":
+            return 100.0
+        if s == "false":
+            return 0.0
+        try:
+            return float(s)
+        except ValueError:
+            return 100.0
+    try:
+        return float(raw_acc)
+    except (TypeError, ValueError):
+        return 100.0
 
 
 def apply_stat_stage(stat_value: int, stage: int) -> int:
@@ -442,7 +462,7 @@ class OpponentSetInferencer:
         repo = get_tournament_repository()
         reg = self.registry
         try:
-            meta_snap = get_top_n_meta_snapshot(top_n=100, registry=reg)
+            meta_snap = get_top_n_meta_snapshot(top_n=100)
         except Exception:
             meta_snap = None
 
@@ -487,7 +507,21 @@ class OpponentSetInferencer:
             )
             return nk
 
-        # Seed from partial OTS first if provided
+        # Seed from partial OTS first if provided (tracked separately from replay OBS clues)
+        replay_obs_by_norm: Dict[str, Dict[str, Any]] = {}
+
+        def _ensure_obs(nk: str) -> Dict[str, Any]:
+            return replay_obs_by_norm.setdefault(
+                nk,
+                {
+                    "brought": False,
+                    "item": None,
+                    "ability": None,
+                    "mega_observed": False,
+                    "moves": [],
+                },
+            )
+
         for pm in (partial_ots_sets or {}).values():
             nk = _ensure_species(pm.base_species or pm.species)
             if nk is None:
@@ -514,6 +548,7 @@ class OpponentSetInferencer:
                 if nk:
                     brought_norms.add(nk)
                     clues_by_norm[nk]["brought"] = True
+                    _ensure_obs(nk)["brought"] = True
             # Harvest explicit battle-revealed sets from protocol_parser
             rev_sets = getattr(rep, "trainer_2_revealed_sets", None) or {}
             for pm in rev_sets.values():
@@ -521,16 +556,25 @@ class OpponentSetInferencer:
                 if nk is None:
                     continue
                 cl = clues_by_norm[nk]
+                obs_cl = _ensure_obs(nk)
                 cl["brought"] = True
+                obs_cl["brought"] = True
                 if pm.initial_item or pm.item:
+                    it_val = pm.initial_item or pm.item
+                    obs_cl["item"] = obs_cl["item"] or it_val
                     if not cl["item"]:
-                        cl["item"] = pm.initial_item or pm.item
-                if pm.ability and not cl["ability"]:
-                    cl["ability"] = pm.ability
+                        cl["item"] = it_val
+                if pm.ability:
+                    obs_cl["ability"] = obs_cl["ability"] or pm.ability
+                    if not cl["ability"]:
+                        cl["ability"] = pm.ability
                 if pm.is_mega:
                     cl["mega_observed"] = True
+                    obs_cl["mega_observed"] = True
                 for mv in pm.moves or []:
                     cmv = repo.canonical_move_name(mv)
+                    if cmv and cmv not in obs_cl["moves"] and len(obs_cl["moves"]) < 4:
+                        obs_cl["moves"].append(cmv)
                     if cmv and cmv not in cl["moves"] and len(cl["moves"]) < 4:
                         cl["moves"].append(cmv)
             # Also scan turn snapshots as fallback if replay came from non-protocol fixture
@@ -544,35 +588,47 @@ class OpponentSetInferencer:
                     if nk is None:
                         continue
                     cl = clues_by_norm[nk]
+                    obs_cl = _ensure_obs(nk)
                     if pm.is_mega:
                         cl["mega_observed"] = True
+                        obs_cl["mega_observed"] = True
                     it_obs = pm.initial_item or pm.item
-                    if it_obs and not cl["item"]:
-                        cl["item"] = it_obs
-                    if pm.ability and not pm.is_mega and not cl["ability"]:
-                        cl["ability"] = pm.ability
+                    if it_obs:
+                        obs_cl["item"] = obs_cl["item"] or it_obs
+                        if not cl["item"]:
+                            cl["item"] = it_obs
+                    if pm.ability and not pm.is_mega:
+                        obs_cl["ability"] = obs_cl["ability"] or pm.ability
+                        if not cl["ability"]:
+                            cl["ability"] = pm.ability
                     for mv in pm.moves or []:
                         cmv = repo.canonical_move_name(mv)
+                        if cmv and cmv not in obs_cl["moves"] and len(obs_cl["moves"]) < 4:
+                            obs_cl["moves"].append(cmv)
                         if cmv and cmv not in cl["moves"] and len(cl["moves"]) < 4:
                             cl["moves"].append(cmv)
                 for sl_attr in ("trainer_2_slot_a_action", "trainer_2_slot_b_action"):
                     act = getattr(snap, sl_attr, None)
                     if act is not None and getattr(act, "kind", "") == "move" and getattr(act, "move_name", None):
-                        sp_act = getattr(act, "species", "") or ""
+                        sp_act = getattr(act, "actor_species", None) or getattr(act, "species", "") or ""
                         nk = _ensure_species(sp_act)
                         if nk:
                             cl = clues_by_norm[nk]
+                            obs_cl = _ensure_obs(nk)
                             cmv = repo.canonical_move_name(act.move_name)
+                            if cmv and cmv not in obs_cl["moves"] and len(obs_cl["moves"]) < 4:
+                                obs_cl["moves"].append(cmv)
                             if cmv and cmv not in cl["moves"] and len(cl["moves"]) < 4:
                                 cl["moves"].append(cmv)
                             if getattr(act, "used_mega", False):
                                 cl["mega_observed"] = True
+                                obs_cl["mega_observed"] = True
                             prev_mv = prev_active_move.get(nk)
                             if prev_mv and cmv and prev_mv != cmv:
                                 cl["multi_move_without_switch"] = True
                             prev_active_move[nk] = cmv
                     elif act is not None and getattr(act, "kind", "") == "switch":
-                        sp_act = getattr(act, "species", "") or ""
+                        sp_act = getattr(act, "actor_species", None) or getattr(act, "species", "") or ""
                         nk = _norm_id(sp_act.split("-Mega")[0])
                         prev_active_move.pop(nk, None)
 
@@ -600,6 +656,16 @@ class OpponentSetInferencer:
                     cl["used_protect_move"] = True
 
         # 2. Query active DuckDB `tournament_team_slots` weighted priors per species
+        #    When active regulation (e.g. Day-0 Reg M-D) has 0 tournament rows, fall back
+        #    to `reg_mc` priors — strictly filtered downstream by active-regulation legality.
+        prior_reg = reg
+        try:
+            cnt_rows = reg.query("SELECT COUNT(*) AS c FROM tournament_team_slots")
+            if not cnt_rows or int(cnt_rows[0].get("c") or 0) == 0:
+                prior_reg = get_registry("reg_mc")
+        except Exception:
+            prior_reg = reg
+
         db_item_priors: Dict[str, List[str]] = {}
         db_ability_priors: Dict[str, List[str]] = {}
         db_nature_priors: Dict[str, List[str]] = {}
@@ -611,7 +677,7 @@ class OpponentSetInferencer:
             sp_variants = [base_sp] + list(megas)
             placeholders = ", ".join("?" for _ in sp_variants)
             try:
-                it_rows = reg.query(
+                it_rows = prior_reg.query(
                     f"""
                     SELECT item, SUM(weight) AS w
                     FROM tournament_team_slots
@@ -624,7 +690,7 @@ class OpponentSetInferencer:
                 )
                 db_item_priors[nk] = [str(r["item"]).strip() for r in it_rows if r.get("item")]
 
-                ab_rows = reg.query(
+                ab_rows = prior_reg.query(
                     f"""
                     SELECT ability, SUM(weight) AS w
                     FROM tournament_team_slots
@@ -637,7 +703,7 @@ class OpponentSetInferencer:
                 )
                 db_ability_priors[nk] = [str(r["ability"]).strip() for r in ab_rows if r.get("ability")]
 
-                nat_rows = reg.query(
+                nat_rows = prior_reg.query(
                     f"""
                     SELECT nature, SUM(weight) AS w
                     FROM tournament_team_slots
@@ -650,7 +716,7 @@ class OpponentSetInferencer:
                 )
                 db_nature_priors[nk] = [str(r["nature"]).strip() for r in nat_rows if r.get("nature")]
 
-                mv_rows = reg.query(
+                mv_rows = prior_reg.query(
                     f"""
                     SELECT mv, SUM(weight) AS w
                     FROM (
@@ -684,9 +750,9 @@ class OpponentSetInferencer:
         choice_items = {"Choice Band", "Choice Specs", "Choice Scarf"}
         fallback_items = [
             "Focus Sash", "Sitrus Berry", "Leftovers", "Life Orb",
-            "Safety Goggles", "Covert Cloak", "Clear Amulet", "Rocky Helmet",
-            "Mental Herb", "Assault Vest", "Choice Scarf", "Choice Specs",
-            "Choice Band", "Loaded Dice", "Weakness Policy", "White Herb",
+            "Rocky Helmet", "Mental Herb", "White Herb", "Assault Vest",
+            "Choice Scarf", "Choice Specs", "Choice Band", "Weakness Policy",
+            "Mirror Herb", "Light Clay", "Eject Button", "Lum Berry",
         ]
 
         # Helper to find the Mega Stone for a species if one exists in active regulation
@@ -820,10 +886,8 @@ class OpponentSetInferencer:
 
             # Choose legal base ability (revealed first if legal for base form)
             chosen_ab: Optional[str] = None
-            ab_was_revealed = False
             if cl["ability"] and _norm_id(cl["ability"]) in legal_ab_by_norm:
                 chosen_ab = legal_ab_by_norm[_norm_id(cl["ability"])]
-                ab_was_revealed = True
             else:
                 for cand_ab in db_ability_priors.get(nk, []):
                     if _norm_id(cand_ab) in legal_ab_by_norm:
@@ -933,8 +997,7 @@ class OpponentSetInferencer:
                     mv_meta = repo.moves[mv_name]
                     cat = str(mv_meta.get("category") or "Status")
                     bp = float(mv_meta.get("basePower") or 0)
-                    acc_raw = mv_meta.get("accuracy", 100)
-                    acc = 100.0 if acc_raw is True else float(acc_raw or 100)
+                    acc = _parse_move_accuracy(mv_meta.get("accuracy", 100))
                     mtype = str(mv_meta.get("type") or "Normal")
                     if mv_name in vgc_utility_moves:
                         score = vgc_utility_moves[mv_name]
@@ -950,7 +1013,18 @@ class OpponentSetInferencer:
                                 if ((cat == "Physical" and is_physical) or (cat == "Special" and not is_physical))
                                 else 0.7
                             )
-                            score = bp * stab * cat_fit * (acc / 100.0)
+                            flags_d = mv_meta.get("flags") or {}
+                            if isinstance(flags_d, str):
+                                try:
+                                    flags_d = json.loads(flags_d)
+                                except Exception:
+                                    flags_d = {}
+                            drawback = 1.0
+                            if isinstance(flags_d, dict) and (flags_d.get("recharge") or flags_d.get("charge")):
+                                drawback = 0.42
+                            if mv_name in {"Hyper Beam", "Giga Impact", "Future Sight", "Doom Desire", "Focus Punch", "Explosion", "Self-Destruct", "Misty Explosion", "Steel Beam", "Last Resort"}:
+                                drawback = min(drawback, 0.40)
+                            score = bp * stab * cat_fit * (acc / 100.0) * drawback
                     scored_cands.append((score, mv_name))
                 scored_cands.sort(key=lambda pair: (-pair[0], pair[1]))
                 for _, cand_mv in scored_cands:
@@ -972,15 +1046,84 @@ class OpponentSetInferencer:
                 moves=final_moves[:4],
                 spread=StatSpread(),
             )
+            obs_cl = replay_obs_by_norm.get(nk) or {}
+            obs_item_flag = bool(obs_cl.get("item") or obs_cl.get("mega_observed"))
+            obs_ab_flag = bool(obs_cl.get("ability"))
+            obs_moves_list = list(obs_cl.get("moves") or [])
             revealed_clues_out[nk] = {
-                "brought": bool(cl["brought"]),
-                "item_revealed": bool(cl["item"] or cl["mega_observed"]),
-                "ability_revealed": bool(ab_was_revealed),
-                "revealed_moves": list(cl["moves"]),
+                "brought": bool(obs_cl.get("brought") or cl["brought"]),
+                "item_revealed": obs_item_flag,
+                "ability_revealed": obs_ab_flag,
+                "revealed_moves": obs_moves_list,
+                "user_edited_fields": [],
                 "closed_sheet": True,
             }
 
         return synthesized_sets, revealed_clues_out
+
+    def extract_replay_observed_clues(self, replays: Sequence[Any]) -> Dict[str, Dict[str, Any]]:
+        """Extract ground-truth battle-observed (`OBS`) clues for `trainer_2` solely from replay logs."""
+        from engine.inference.tournament_db import get_tournament_repository
+
+        repo = get_tournament_repository()
+        obs_by_norm: Dict[str, Dict[str, Any]] = {}
+
+        def _slot(raw_sp: str) -> Optional[Dict[str, Any]]:
+            if not raw_sp or not str(raw_sp).strip():
+                return None
+            clean_base = str(raw_sp).strip().split("-Mega")[0]
+            canon = repo.resolve_species_name(clean_base).split("-Mega")[0]
+            nk = _norm_id(canon)
+            if not nk:
+                return None
+            return obs_by_norm.setdefault(
+                nk,
+                {
+                    "species": canon,
+                    "brought": False,
+                    "item": None,
+                    "ability": None,
+                    "mega_observed": False,
+                    "moves": [],
+                },
+            )
+
+        for rep in replays or []:
+            for sp in getattr(rep, "trainer_2_preview", []) or []:
+                _slot(sp)
+            for sp in getattr(rep, "trainer_2_brought", []) or []:
+                rec = _slot(sp)
+                if rec is not None:
+                    rec["brought"] = True
+            for pm in (getattr(rep, "trainer_2_revealed_sets", None) or {}).values():
+                rec = _slot(pm.base_species or pm.species)
+                if rec is None:
+                    continue
+                rec["brought"] = True
+                if pm.initial_item or pm.item:
+                    rec["item"] = rec["item"] or (pm.initial_item or pm.item)
+                if pm.ability:
+                    rec["ability"] = rec["ability"] or pm.ability
+                if pm.is_mega:
+                    rec["mega_observed"] = True
+                for mv in pm.moves or []:
+                    cmv = repo.canonical_move_name(mv)
+                    if cmv and cmv not in rec["moves"] and len(rec["moves"]) < 4:
+                        rec["moves"].append(cmv)
+            for snap in getattr(rep, "turns", []) or []:
+                for sl_attr in ("trainer_2_slot_a_action", "trainer_2_slot_b_action"):
+                    act = getattr(snap, sl_attr, None)
+                    if act is not None and getattr(act, "kind", "") == "move" and getattr(act, "move_name", None):
+                        sp_act = getattr(act, "actor_species", None) or getattr(act, "species", "") or ""
+                        rec = _slot(sp_act)
+                        if rec is not None:
+                            rec["brought"] = True
+                            cmv = repo.canonical_move_name(act.move_name)
+                            if cmv and cmv not in rec["moves"] and len(rec["moves"]) < 4:
+                                rec["moves"].append(cmv)
+                            if getattr(act, "used_mega", False):
+                                rec["mega_observed"] = True
+        return obs_by_norm
 
     def infer_series(
         self,
@@ -990,6 +1133,8 @@ class OpponentSetInferencer:
         trainer_1_name: str = "trainer_1",
         trainer_2_name: str = "trainer_2",
         allow_closed_sheet: bool = False,
+        closed_sheet_mode: bool = False,
+        user_edited_provenance: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> SeriesSPInferenceReport:
         """Solve exact 66-SP clamped bounds and deterministic defaults across 1..N games.
 
@@ -1060,20 +1205,48 @@ class OpponentSetInferencer:
                     f"(Nature, Ability, Moves): {'; '.join(missing_details)}"
                 )
         else:
-            # Even in full OTS mode, record battle-brought / revealed status for UI provenance
-            brought_norms_ots: Set[str] = set()
-            for rep in replays or []:
-                for sp in getattr(rep, "trainer_2_brought", []) or []:
-                    brought_norms_ots.add(_norm_id(str(sp).split("-Mega")[0]))
-            for base_sp, mon in t2_ordered:
-                nk = _norm_id(base_sp)
-                revealed_clues_by_norm[nk] = {
-                    "brought": nk in brought_norms_ots,
-                    "item_revealed": True,
-                    "ability_revealed": True,
-                    "revealed_moves": list(mon.moves or []),
-                    "closed_sheet": False,
-                }
+            if closed_sheet_mode:
+                # Native Bo1 CTS Pass-2 re-clamp: preserve true replay OBS vs USER vs META provenance
+                closed_sheet_inferred = True
+                obs_map = self.extract_replay_observed_clues(replays)
+                user_prov = user_edited_provenance or {}
+                for base_sp, mon in t2_ordered:
+                    nk = _norm_id(base_sp)
+                    obs_cl = obs_map.get(nk) or {}
+                    u_info = user_prov.get(nk) or user_prov.get(base_sp) or {}
+                    obs_moves = list(obs_cl.get("moves") or [])
+                    obs_moves_norm = {_norm_id(x) for x in obs_moves}
+                    user_moves_norm = {_norm_id(x) for x in (u_info.get("user_moves") or [])}
+                    revealed_clues_by_norm[nk] = {
+                        "brought": bool(obs_cl.get("brought")),
+                        "item_revealed": bool(obs_cl.get("item") or obs_cl.get("mega_observed")),
+                        "item_user_edited": bool(u_info.get("item_user_edited")),
+                        "ability_revealed": bool(obs_cl.get("ability")),
+                        "ability_user_edited": bool(u_info.get("ability_user_edited")),
+                        "revealed_moves": [
+                            mv for mv in (mon.moves or []) if _norm_id(mv) in obs_moves_norm
+                        ],
+                        "user_moves": [
+                            mv for mv in (mon.moves or [])
+                            if _norm_id(mv) in user_moves_norm and _norm_id(mv) not in obs_moves_norm
+                        ],
+                        "closed_sheet": True,
+                    }
+            else:
+                # Full OTS mode: record battle-brought / verified status for UI provenance
+                brought_norms_ots: Set[str] = set()
+                for rep in replays or []:
+                    for sp in getattr(rep, "trainer_2_brought", []) or []:
+                        brought_norms_ots.add(_norm_id(str(sp).split("-Mega")[0]))
+                for base_sp, mon in t2_ordered:
+                    nk = _norm_id(base_sp)
+                    revealed_clues_by_norm[nk] = {
+                        "brought": nk in brought_norms_ots,
+                        "item_revealed": True,
+                        "ability_revealed": True,
+                        "revealed_moves": list(mon.moves or []),
+                        "closed_sheet": False,
+                    }
 
         # Pool all empirical observations across Games 1..N
         all_speed_obs: List[SpeedObservation] = []
@@ -1133,8 +1306,8 @@ class OpponentSetInferencer:
             t2_spe_stage = obs.slower_spe_stage if t1_is_faster else obs.faster_spe_stage
             t1_unb = obs.faster_unburden if t1_is_faster else obs.slower_unburden
             t2_unb = obs.slower_unburden if t1_is_faster else obs.faster_unburden
-            t1_item = (obs.faster_item if t1_is_faster else obs.slower_item)
-            t2_item = (obs.slower_item if t1_is_faster else obs.faster_item)
+            t1_item = (obs.faster_item if t1_is_faster else obs.slower_item) or (t1_mon.initial_item or t1_mon.item)
+            t2_item = (obs.slower_item if t1_is_faster else obs.faster_item) or (t2_mon.initial_item or t2_mon.item)
             t1_ab = (obs.faster_ability if t1_is_faster else obs.slower_ability) or t1_mon.ability
             t2_ab = (obs.slower_ability if t1_is_faster else obs.faster_ability) or t2_mon.ability
             t1_st = obs.faster_status if t1_is_faster else obs.slower_status
@@ -1278,7 +1451,7 @@ class OpponentSetInferencer:
                         DamageCalcRequest(
                             attacker=CalcPokemonSpec(
                                 species=atk_sp_name,
-                                item=obs.attacker_item,
+                                item=obs.attacker_item or (t2_mon.initial_item or t2_mon.item),
                                 ability=obs.attacker_ability or t2_mon.ability,
                                 nature=t2_mon.nature or "Serious",
                                 sp={stat_swept: sp_v},
@@ -1351,7 +1524,7 @@ class OpponentSetInferencer:
                             attacker=atk_spec,
                             defender=CalcPokemonSpec(
                                 species=def_sp_name,
-                                item=obs.defender_item,
+                                item=obs.defender_item or (t2_mon.initial_item or t2_mon.item),
                                 ability=obs.defender_ability or t2_mon.ability,
                                 nature=t2_mon.nature or "Serious",
                                 sp={stat_swept: sp_v},

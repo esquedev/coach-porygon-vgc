@@ -1969,7 +1969,7 @@ render();
 
 def build_speed_tiers_html(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 50,
     lang: str = "en",
 ) -> tuple[str, SpeedTiersPayload]:
@@ -1984,7 +1984,7 @@ def build_speed_tiers_html(
 
 def build_damage_matrix_html(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 50,
     lang: str = "en",
 ) -> tuple[str, DamageMatrixPayload]:
@@ -2245,7 +2245,7 @@ renderAll();
 
 def build_team_analyzer_html(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 20,
     lang: str = "en",
 ) -> tuple[str, TeamAnalyzerPayload]:

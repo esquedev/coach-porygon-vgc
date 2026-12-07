@@ -162,11 +162,26 @@ def _migrate_004_llm_profile_settings(conn: Any) -> None:
             )
 
 
+def _migrate_005_active_training_team(conn: Any) -> None:
+    """Add persistent global `active_team_roster_id` and `training_milestones_json` to profile settings."""
+    cols = _table_columns(conn, "user_profile_settings")
+    if cols:
+        if "active_team_roster_id" not in cols:
+            conn.execute(
+                "ALTER TABLE user_profile_settings ADD COLUMN active_team_roster_id VARCHAR NOT NULL DEFAULT '';"
+            )
+        if "training_milestones_json" not in cols:
+            conn.execute(
+                "ALTER TABLE user_profile_settings ADD COLUMN training_milestones_json VARCHAR NOT NULL DEFAULT '{}';"
+            )
+
+
 MIGRATIONS: Tuple[Tuple[int, str, Callable[[Any], None]], ...] = (
     (1, "001_profile_settings_and_deep_audit_k", _migrate_001_profile_and_deep_audit_k),
     (2, "002_bo3_sessions_and_turns", _migrate_002_bo3_sessions_and_turns),
     (3, "003_telemetry_turns", _migrate_003_telemetry_turns),
     (4, "004_llm_profile_settings", _migrate_004_llm_profile_settings),
+    (5, "005_active_training_team", _migrate_005_active_training_team),
 )
 
 
@@ -208,10 +223,19 @@ def run_migrations(storage_or_conn: Any, db_path: Optional[Path] = None) -> List
     applied_now: List[int] = []
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for version, name, migrate_fn in pending:
-        migrate_fn(conn)
-        conn.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
-            [int(version), str(name), now],
-        )
+        conn.execute("BEGIN TRANSACTION;")
+        try:
+            migrate_fn(conn)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);",
+                [int(version), str(name), now],
+            )
+            conn.execute("COMMIT;")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except Exception:
+                pass
+            raise
         applied_now.append(int(version))
     return applied_now

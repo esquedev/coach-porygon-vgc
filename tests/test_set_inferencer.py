@@ -18,7 +18,6 @@ from engine.inference import (
     MissingOTSError,
     OpponentSetInferencer,
     SeriesSPInferenceReport,
-    TournamentUsageRepository,
     compute_effective_speed,
     get_tournament_repository,
 )
@@ -30,9 +29,7 @@ from engine.parser.models import (
     ParsedPokemon,
     ParsedTeam,
     SpeedObservation,
-    StatSpread,
 )
-from engine.state.state_compiler import compute_level_50_stats_from_base
 from apps.replay_coach.protocol_parser import parse_showdown_replay
 
 

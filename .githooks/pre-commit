@@ -1,7 +1,8 @@
 #!/bin/sh
 # ==============================================================================
 # Coach Porygon VGC — Git Pre-Commit Hook
-# Runs fast deterministic Anti-Hallucination, Zero p1/p2 AST & V8 JS checks.
+# Runs CI Flake8 syntax/undefined-name checks (if installed) and the 8-Gate
+# Anti-Hallucination, Zero p1/p2 AST & V8 JS Scanner.
 # Activate locally with: git config core.hooksPath .githooks
 # ==============================================================================
 
@@ -18,7 +19,12 @@ else
 fi
 
 echo ""
-echo "[GIT PRE-COMMIT] Running Anti-Hallucination, Zero p1/p2 & JS Syntax Gate..."
+if "$PY" -c "import flake8" >/dev/null 2>&1; then
+    echo "[GIT PRE-COMMIT] Running Flake8 Syntax & Undefined-Name Gate (E9,F63,F7,F82)..."
+    "$PY" -m flake8 src/ apps/ scripts/ tests/ --count --select=E9,F63,F7,F82 --show-source --statistics
+fi
+
+echo "[GIT PRE-COMMIT] Running 8-Gate Anti-Hallucination, Zero p1/p2 & JS Syntax Gate..."
 "$PY" scripts/scan_repo_hallucinations.py
 echo "[GIT PRE-COMMIT] Passed cleanly."
 exit 0

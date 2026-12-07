@@ -9,18 +9,21 @@ Executed automatically by:
   - `.github/workflows/ci.yml` (`develop` and `main` branches)
   - `tests/test_acceptance_anti_hallucination.py`
 
-Enforces 5 deterministic codebase invariants:
-1. **Regulation M-C Species Blacklist Lock:** Zero ungrounded Gen-9 Paradox / Restricted /
+Enforces 8 deterministic codebase invariants:
+1. **Champions Species Blacklist Lock:** Zero ungrounded non-Champions Paradox / Restricted /
    banned species mentions in engine code, Studio app code, active team pastes, or agent skills.
-2. **Strict `trainer_1` / `trainer_2` Identifier Mandate:** Zero `p1` / `p2` variable or
+2. **Banned Moves & Mechanics Lock:** Zero illegal SV-only moves, Phase-0 Mega claims, or stale Hail logic.
+3. **Strict `trainer_1` / `trainer_2` Identifier Mandate:** Zero `p1` / `p2` variable or
    parameter names anywhere in `src/engine/`, `apps/`, or `tests/` Python ASTs.
-3. **Zero Gen-9 SV-Only Items or Terastallization in Team Pastes (`data/teams/`):** Rejects
-   illegal SV items (`Clear Amulet`, `Covert Cloak`, `Booster Energy`, `Assault Vest`,
-   `Choice Band`, `Choice Specs`) and `Tera Type:` headers in active Regulation M-C pastes.
-4. **Domain Core Isolation (`src/engine/`):** Zero web framework or HTTP server imports
+4. **Zero Illegal SV Items or Terastallization in Team Pastes (`data/teams/`):** Rejects
+   illegal SV items and `Tera Type:` headers in active Champions pastes.
+5. **Domain Core Isolation (`src/engine/`):** Zero web framework or HTTP server imports
    (`flask`, `fastapi`, `http.server`, `aiohttp`, `tornado`) inside `src/engine/`.
-5. **Studio Frontend JS Syntax Check:** Validates `apps/replay_coach/static/app.js` using
+6. **Studio Frontend JS Syntax Check:** Validates `apps/replay_coach/static/app.js` using
    in-process V8 (`py_mini_racer`) when installed.
+7. **Regulation M-C / M-D Asset Isolation:** Enforces strict sprite folder separation and
+   verifies zero broken paths in `assets/slug_map.json`.
+8. **Hybrid GPU+CPU Superbatch Lock:** Guarantees `hybrid_scheduler` symbols remain wired.
 """
 
 from __future__ import annotations
@@ -513,7 +516,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f" [FAIL] {total_violations} guardrail violation(s) detected. Fix before commit/push!")
         return 1
 
-    print(" [PASS] All anti-hallucination & Regulation M-C guardrails passed cleanly.")
+    print(" [PASS] All 8 anti-hallucination & Champions Regulation M-C / M-D guardrails passed cleanly.")
     return 0
 
 

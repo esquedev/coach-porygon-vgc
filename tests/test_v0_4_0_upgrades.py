@@ -603,72 +603,16 @@ def test_hybrid_scheduler_dual_end_stealing_cancellation_and_thread_safe_duckdb(
 
 
 def test_reg_md_dossier_v0_4_0_regis_signature_team_and_mc_isolation() -> None:
-    """Verify Regieleki, Regidrago, Coach Porygon's 66-SP Signature M-D Team,
-    Champions item legality, V8 JS compilation, and strict Reg M-C asset isolation."""
+    """Verify Regieleki & Regidrago in Regulation M-D DuckDB, V8 Studio JS compilation,
+    and strict Reg M-C vs. Rumored M-D asset isolation."""
     py_mini_racer = pytest.importorskip("py_mini_racer")
-    dossier_path = REPO_ROOT / "reports" / "reg_md_meta_scout.html"
-    assert dossier_path.is_file()
-    content = dossier_path.read_text(encoding="utf-8")
-
-    # All 8 tabs incl. Coach Porygon Signature Hero Tab
-    for required_id in (
-        'id="panel-signature"',
-        'id="panel-calcs"',
-        'id="panel-shift"',
-        'id="panel-speed"',
-        'id="panel-playbooks"',
-        'id="panel-checker"',
-        'id="panel-tiers"',
-        'id="panel-blueprints"',
-    ):
-        assert required_id in content, f"Missing v0.4.0 Dossier panel: {required_id}"
-
-    # Regieleki, Regidrago & full Signature Team present with zero broken sprites / zero Tera Blast
-    for sp in ("Regieleki", "Regidrago", "Heatran-Mega", "Amoonguss", "Primarina", "Incineroar"):
-        assert sp in content
-    assert 'src=""' not in content
-    assert "Tera Blast" not in content
-    assert content.count("data:image/png;base64,") >= 200
-
-    # Verify Signature Team Showdown paste uses ONLY Champions-legal items & 66-SP spreads
-    m_pre = re.search(r'<pre class="sig-paste-pre">(.*?)</pre>', content, re.DOTALL)
-    assert m_pre is not None
-    sig_paste = m_pre.group(1)
-    assert "Safety Goggles" not in sig_paste
-    assert "Choice Specs" not in sig_paste
-    for expected_line in (
-        "Heatran @ Heatranite",
-        "Regidrago @ Dragon Fang",
-        "Regieleki @ Focus Sash",
-        "Amoonguss @ Rocky Helmet",
-        "Primarina @ Leftovers",
-        "Incineroar @ Sitrus Berry",
-    ):
-        assert expected_line in sig_paste
-
-    # Programmatically check COACH_PORYGON_SIGNATURE_TEAM 66-SP invariants
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("gen_md", REPO_ROOT / "scripts" / "generate_reg_md_meta_report.py")
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    sig_roster = mod.COACH_PORYGON_SIGNATURE_TEAM["roster"]
-    assert len(sig_roster) == 6
-    for mon in sig_roster:
-        vals = list(mon["sp"].values())
-        assert sum(vals) == 66, f"{mon['species']} SP sum != 66"
-        assert all(0 <= v <= 32 for v in vals), f"{mon['species']} SP out of [0, 32]"
-
-    # Embedded JS compiles cleanly under V8
-    m_js = re.search(r"<script>(.*?)</script>", content, re.DOTALL)
-    assert m_js is not None
+    app_js = (REPO_ROOT / "apps" / "replay_coach" / "static" / "app.js").read_text(encoding="utf-8")
+    assert re.search(r"function\s+openCoachQaModal", app_js) is not None
     ctx = py_mini_racer.MiniRacer()
-    ctx.eval("new Function(" + repr(m_js.group(1)) + ");")
+    ctx.eval("new Function(" + repr(app_js) + ");")
 
     # Strict post-launch isolation: unconfirmed rumored species stay in Reg_M-D_rumored/,
     # promoted Reg M-D species resolve in Reg_M-D/, and reg_mc DuckDB stays isolated.
-    from engine.db_registry import get_registry
-
     slug_map = json.loads((REPO_ROOT / "assets" / "slug_map.json").read_text(encoding="utf-8"))
     species_map = slug_map.get("species") or {}
     species_keys = {k.lower() for k in species_map.keys()}
@@ -678,6 +622,8 @@ def test_reg_md_dossier_v0_4_0_regis_signature_team_and_mc_isolation() -> None:
     for confirmed_md in ("regieleki", "regidrago", "flamigo", "porygon-z", "latios-mega", "terrakion"):
         assert confirmed_md in species_keys, f"Confirmed Reg M-D species '{confirmed_md}' missing from slug_map.json!"
         assert (REPO_ROOT / "assets" / "sprites" / "Reg_M-D" / f"{confirmed_md}.png").is_file()
+    assert get_registry("reg_md").get_pokemon("Regieleki") is not None
+    assert get_registry("reg_md").get_pokemon("Regidrago") is not None
     assert get_registry("reg_mc").get_pokemon("Regieleki") is None
     assert get_registry("reg_mc").get_pokemon("Regidrago") is None
 

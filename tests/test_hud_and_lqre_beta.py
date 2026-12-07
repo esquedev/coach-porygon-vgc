@@ -134,21 +134,18 @@ def test_laic_2027_ingested_in_duckdb() -> None:
 
 
 def test_community_emblems_md_scout_html_and_svgs() -> None:
-    """Verify community logos, standalone Regulation M-D Base64 HTML, and all 3 native SVGs."""
+    """Verify community logos, Studio community credits, and all 3 native SVGs."""
     for fname in ("pokemmunity.png", "pokemex.png"):
         p = REPO_ROOT / "assets" / "community" / fname
         assert p.is_file() and p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
-    scout_html = REPO_ROOT / "reports" / "reg_md_meta_scout.html"
-    assert scout_html.is_file()
-    content = scout_html.read_text(encoding="utf-8")
-    assert content.count("data:image/png;base64,") >= 50
-    assert 'src=""' not in content
-    assert "CONFIRMED M-D" in content and "RUMORED / UNCONFIRMED" in content
-    assert "Pokémmunity" in content and "PokéMex" in content
+    index_html = (REPO_ROOT / "apps" / "replay_coach" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "Pokémmunity" in index_html and "PokéMex" in index_html
 
     for svg_name in ("tensor_anatomy.svg", "switch_intimidate_op.svg", "architecture_pipeline.svg"):
         svg_path = REPO_ROOT / "docs" / "images" / svg_name
         assert svg_path.is_file(), f"Missing {svg_name}"
-        root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+        svg_text = svg_path.read_text(encoding="utf-8")
+        assert "CoachPorygonStudio.exe" not in svg_text
+        root = ET.fromstring(svg_text)
         assert root.tag.endswith("svg")

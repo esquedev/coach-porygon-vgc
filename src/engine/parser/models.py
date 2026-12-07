@@ -327,7 +327,7 @@ class ParsedBattle:
         trainer_2_rating: Tuple of (pre_rating, post_rating) for trainer_2 if reported.
     """
 
-    format: str = "[Gen 9 Champions] VGC 2026 Reg M-C"
+    format: str = "[Gen 9 Champions] VGC 2026 Reg M-D"
     is_bo3: bool = False
     game_number: Optional[int] = None
     trainer_1: ParsedTeam = field(

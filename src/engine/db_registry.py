@@ -25,10 +25,6 @@ DATA_DIR = ENGINE_DIR / "data"
 SHOWDOWN_ROOT_DIR = DATA_DIR / "showdown"
 MUNCHSTATS_ROOT_DIR = DATA_DIR / "munchstats"
 
-# Backwards-compatible defaults pointing at Regulation M-C snapshot
-SHOWDOWN_DIR = SHOWDOWN_ROOT_DIR / DEFAULT_REGULATION
-MUNCHSTATS_ARCHIVE_DIR = MUNCHSTATS_ROOT_DIR / DEFAULT_REGULATION / "raw" / "archive"
-
 _ACTIVE_REGULATION: ContextVar[str] = ContextVar(
     "_ACTIVE_REGULATION", default=DEFAULT_REGULATION
 )
@@ -225,7 +221,15 @@ class VGCDataRegistry:
             """)
 
         if has_standings:
-            self.con.execute("""
+            indeedee_band_case = (
+                """
+                        WHEN LOWER(REPLACE(REPLACE(TRIM(COALESCE(CAST(u.slot.item AS VARCHAR), '')), '’', ''''), '‘', '''')) = 'choice band'
+                             AND LOWER(TRIM(CAST(u.slot.pokemon AS VARCHAR))) LIKE 'indeedee%' THEN 'Choice Scarf'
+                """
+                if self.regulation == "reg_mc"
+                else ""
+            )
+            self.con.execute(f"""
                 CREATE OR REPLACE TABLE tournament_team_slots AS
                 SELECT
                     t.tournament_id,
@@ -242,9 +246,7 @@ class VGCDataRegistry:
                         WHEN REPLACE(REPLACE(TRIM(CAST(u.slot.pokemon AS VARCHAR)), '’', ''''), '‘', '''') = 'Maushold-Three' THEN 'Maushold'
                         ELSE REPLACE(REPLACE(TRIM(CAST(u.slot.pokemon AS VARCHAR)), '’', ''''), '‘', '''')
                     END AS species,
-                    CASE
-                        WHEN LOWER(REPLACE(REPLACE(TRIM(COALESCE(CAST(u.slot.item AS VARCHAR), '')), '’', ''''), '‘', '''')) = 'choice band'
-                             AND LOWER(TRIM(CAST(u.slot.pokemon AS VARCHAR))) LIKE 'indeedee%' THEN 'Choice Scarf'
+                    CASE{indeedee_band_case}
                         WHEN LOWER(REPLACE(REPLACE(TRIM(COALESCE(CAST(u.slot.item AS VARCHAR), '')), '’', ''''), '‘', '''')) IN (
                             SELECT LOWER(name) FROM items
                         ) THEN REPLACE(REPLACE(TRIM(COALESCE(CAST(u.slot.item AS VARCHAR), '')), '’', ''''), '‘', '''')

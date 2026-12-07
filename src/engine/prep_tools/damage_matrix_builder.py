@@ -312,10 +312,10 @@ def _extract_unique_team(paste_text: str) -> List[ParsedPokemon]:
 
 def build_damage_matrix_payload(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 50,
 ) -> DamageMatrixPayload:
-    """Pre-compute exact 16-roll Champions damage tables for any 6-Pokémon Reg M-C team."""
+    """Pre-compute exact 16-roll Champions damage tables for any 6-Pokémon Champions team."""
     team_mons = _extract_unique_team(paste_text)
     snapshot = get_top_n_meta_snapshot(top_n=max(top_n, 50))
     defenders = snapshot.entries[: max(1, min(int(top_n), len(snapshot.entries)))]
@@ -484,8 +484,6 @@ def build_damage_matrix_payload(
                     unique_prof_keys = ("min0", "bal", "balDef", "maxDef", "maxSpd")
                 else:
                     unique_prof_keys = ("min0", "bal", "balSpd", "maxDef", "maxSpd")
-
-                spread_flags = (0, 1) if mv_meta["isSpread"] else (0,)
 
                 for def_idx, defender in enumerate(defenders):
                     rel_weathers = _relevant_weathers(

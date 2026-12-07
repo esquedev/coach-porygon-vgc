@@ -43,7 +43,6 @@ scripts/patch_*.py
 tempCodeRunnerFile.py
 reports/*
 !reports/.gitkeep
-!reports/agent_audits/
 logs/
 *.roofline.txt
 
@@ -82,7 +81,6 @@ data/imports/
 data/telemetry/
 reports/*.pdf
 reports/*.html
-!reports/agent_audits/
 
 # 7. Explicitly Tracked Agent Customizations, Public Data & Schema Examples
 !.agents/
@@ -91,14 +89,6 @@ reports/*.html
 !data/*.example.csv
 !data/*.example.json
 !data/*.example.jsonl
-!data/pokedex_cache.json
-!data/compendium/Champions_Mechanics_Compendium.md
-!data/compendium/M-C Calcs & Sets.md
-!data/compendium/README.md
-
-!tests/data/
-!tests/data/**
-!reports/reg_md_meta_scout.html
 !src/engine/data/showdown/reg_mc/
 !src/engine/data/showdown/reg_mc/**
 !src/engine/data/showdown/reg_md/

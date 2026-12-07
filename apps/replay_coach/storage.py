@@ -43,6 +43,8 @@ def resolve_user_database_path(
         raw = os.environ[ENV_DATABASE_PATH]
 
     if raw:
+        if raw.strip() == ":memory:":
+            return Path(":memory:")
         path = Path(raw).expanduser()
         if not path.is_absolute():
             path = root / path
@@ -60,7 +62,8 @@ class ReplayCoachStorage:
         app_root: Optional[Path] = None,
     ) -> None:
         self.db_path = resolve_user_database_path(db_path=db_path, app_root=app_root)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Repeated reads/writes in this process are serialized. Thread-local
         # repository cursors can be added later without changing this boundary.
@@ -76,12 +79,16 @@ class ReplayCoachStorage:
             return self.connection.execute(sql)
 
     def fetchone(self, sql: str, parameters: Optional[list | tuple] = None) -> Any:
-        """Return one row for a bound read/write statement."""
-        return self.execute(sql, parameters).fetchone()
+        """Return one row atomically under the storage lock."""
+        with self._lock:
+            cur = self.connection.execute(sql, parameters) if parameters else self.connection.execute(sql)
+            return cur.fetchone()
 
     def fetchall(self, sql: str, parameters: Optional[list | tuple] = None) -> list:
-        """Return all rows for a bound read/write statement."""
-        return self.execute(sql, parameters).fetchall()
+        """Return all rows atomically under the storage lock."""
+        with self._lock:
+            cur = self.connection.execute(sql, parameters) if parameters else self.connection.execute(sql)
+            return cur.fetchall()
 
     def close(self) -> None:
         """Close the persistent local DuckDB connection idempotently."""

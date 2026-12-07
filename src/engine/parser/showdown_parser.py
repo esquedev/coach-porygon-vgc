@@ -465,7 +465,7 @@ def parse_showdown_chat_log(
             m = re.search(r"Game\s+(\d+)\s+of", line)
             if m:
                 battle.game_number = int(m.group(1))
-        if line.startswith("[Gen 9") or "Reg M-C" in line:
+        if line.startswith("[Gen 9") or "Reg M-C" in line or "Reg M-D" in line:
             battle.format = line
 
     # 2. Extract Trainer Names

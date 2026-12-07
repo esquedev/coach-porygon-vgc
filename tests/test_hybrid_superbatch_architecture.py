@@ -8,7 +8,6 @@ import time
 from typing import List, Sequence
 
 import numpy as np
-import pytest
 
 from apps.replay_coach.ots_db import DEFAULT_OPPONENT_PASTE, DEFAULT_TRAINER_1_PASTE
 from apps.replay_coach.protocol_parser import parse_showdown_replay

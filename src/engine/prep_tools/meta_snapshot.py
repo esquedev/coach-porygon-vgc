@@ -537,7 +537,7 @@ def get_top_n_meta_snapshot(top_n: int = 50) -> TopNMetaSnapshot:
             )
             extra_sp: List[str] = []
             max_extra_cnt = max(1, min_seed_cnt - 1)
-            for idx_fb, r in enumerate(fb_rows):
+            for r in fb_rows:
                 sp = str(r["species"])
                 if sp in seen_sp or query_pokedex_entry(sp) is None:
                     continue

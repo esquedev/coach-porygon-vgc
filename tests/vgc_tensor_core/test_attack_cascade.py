@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from typing import Dict, Tuple
+from typing import Tuple
 import numpy as np
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -20,7 +20,6 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from engine.vgc_tensor_core.schema_and_tables import (
-    AbilityID,
     BilinearLookupTables,
     FIELD_DIM,
     FieldIdx,
@@ -35,21 +34,17 @@ from engine.vgc_tensor_core.schema_and_tables import (
     SLOT_TRAINER_1_A,
     SLOT_TRAINER_1_B,
     SLOT_TRAINER_1_BENCH1,
-    SLOT_TRAINER_1_BENCH2,
     SLOT_TRAINER_2_A,
     SLOT_TRAINER_2_B,
     SLOT_TRAINER_2_BENCH1,
-    SLOT_TRAINER_2_BENCH2,
     TargetType,
     TYPE_TO_IDX,
-    WEATHER_TO_IDX,
     build_bilinear_lookup_tables,
 )
 from engine.vgc_tensor_core.phases_pre_attack import (
     execute_pre_attack_phases,
 )
 from engine.vgc_tensor_core.attack_cascade import (
-    AttackCascadeResult,
     execute_attack_cascade,
 )
 

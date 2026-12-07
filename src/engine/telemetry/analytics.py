@@ -23,7 +23,7 @@ Strictly adheres to `trainer_1` and `trainer_2` naming conventions and GFM table
 from __future__ import annotations
 
 import csv
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 

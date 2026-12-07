@@ -335,7 +335,6 @@ def extract_turn_telemetry(
             }
         return turn_data[t_num]
 
-    last_active_attacker: Optional[str] = None
     last_attacker_is_t2: Optional[bool] = None
     last_move_name: Optional[str] = None
     vanished_mons: Set[Tuple[bool, str]] = set()
@@ -359,7 +358,6 @@ def extract_turn_telemetry(
                 for k_a, v_a in list(t2_aliases.items()):
                     if v_a == 1:
                         t2_aliases[k_a] = 0
-            last_active_attacker = None
             last_attacker_is_t2 = None
             last_move_name = None
             entry = get_turn_entry(current_turn)
@@ -662,7 +660,6 @@ def extract_turn_telemetry(
             mv_name = m_move.group(2).strip()
             is_opp = line.startswith("The opposing ")
             last_attacker_is_t2 = is_opp
-            last_active_attacker = mon_nick
             last_move_name = mv_name
             vanished_mons.discard((is_opp, mon_nick.lower()))
             if is_opp:
@@ -906,15 +903,19 @@ def save_telemetry_to_csv(
 
     file_exists = path.exists() and path.stat().st_size > 0
     if append and file_exists:
+        needs_rewrite = False
+        existing_rows: List[Dict[str, Any]] = []
         with open(path, mode="r", newline="", encoding="utf-8") as rf:
             reader = csv.DictReader(rf)
             existing_fields = list(reader.fieldnames or [])
             if existing_fields != CSV_COLUMNS:
+                needs_rewrite = True
                 existing_rows = [_normalize_csv_row(r) for r in reader]
-                with open(path, mode="w", newline="", encoding="utf-8") as wf:
-                    writer = csv.DictWriter(wf, fieldnames=CSV_COLUMNS, extrasaction="ignore")
-                    writer.writeheader()
-                    writer.writerows(existing_rows)
+        if needs_rewrite:
+            with open(path, mode="w", newline="", encoding="utf-8") as wf:
+                writer = csv.DictWriter(wf, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(existing_rows)
 
     mode = "a" if append and file_exists else "w"
 

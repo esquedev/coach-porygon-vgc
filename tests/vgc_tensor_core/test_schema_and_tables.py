@@ -25,7 +25,6 @@ if str(SRC_DIR) not in sys.path:
 
 from engine.vgc_tensor_core.schema_and_tables import (
     BilinearLookupTables,
-    CANONICAL_TERRAINS,
     CANONICAL_TYPES,
     CANONICAL_WEATHERS,
     FIELD_DIM,

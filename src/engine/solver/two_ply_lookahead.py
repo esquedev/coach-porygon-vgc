@@ -25,7 +25,6 @@ from engine.vgc_tensor_core.schema_and_tables import (
     MOVES_PER_MON,
     MonIdx,
     MoveIdx,
-    TYPE_TO_IDX,
 )
 from engine.vgc_tensor_core.state_machine import (
     AnalysisCancelledError,

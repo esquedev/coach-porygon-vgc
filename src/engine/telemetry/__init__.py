@@ -13,7 +13,9 @@ from .analytics import (
 )
 from .comment_prompts import (
     build_deterministic_fallback_comment,
+    build_deterministic_qa_fallback,
     build_game_theory_comment_messages,
+    build_training_qa_messages,
     build_turn_witness_payload,
     load_agentic_coaching_contract,
 )
@@ -31,8 +33,10 @@ __all__ = [
     "TurnTelemetryRecord",
     "batch_update_comments",
     "build_deterministic_fallback_comment",
+    "build_deterministic_qa_fallback",
     "build_game_theory_comment_messages",
     "build_match_telemetry_analytics",
+    "build_training_qa_messages",
     "build_turn_witness_payload",
     "classify_turn_telemetry_tags",
     "compute_turn_luck_vs_skill",

@@ -27,7 +27,6 @@ from typing import Any, Dict, Optional, Tuple, Union
 from .phases_pre_attack import (
     T_ELECTRIC,
     T_GRASSY,
-    T_MISTY,
     T_PSYCHIC,
     W_RAIN,
     W_SAND,
@@ -704,10 +703,10 @@ def compute_victory_equity_torch(
     # -------------------------------------------------------------------------
     if M_moves is not None:
         type_chart, w_chart, t_chart = _get_type_chart_on_device(device, tables)
-        t1_to_t2_w, t1_to_t2_raw, t1_max_out, t1_roles = _compute_directional_threat_matrix_torch(
+        t1_to_t2_w, t1_to_t2_raw, t1_max_out, _ = _compute_directional_threat_matrix_torch(
             F_eot, P_eot, M_moves, (0, 1), (4, 5), s_eff_8, tr_sign, w_idx_eff, tr_idx, False, type_chart, w_chart, t_chart
         )
-        t2_to_t1_w, t2_to_t1_raw, t2_max_out, t2_roles = _compute_directional_threat_matrix_torch(
+        t2_to_t1_w, t2_to_t1_raw, t2_max_out, _ = _compute_directional_threat_matrix_torch(
             F_eot, P_eot, M_moves, (4, 5), (0, 1), s_eff_8, tr_sign, w_idx_eff, tr_idx, True, type_chart, w_chart, t_chart
         )
         # Bench escape audits (threat onto alive bench slots)

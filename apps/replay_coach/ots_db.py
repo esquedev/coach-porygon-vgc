@@ -12,7 +12,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from engine.game_rules import STUDIO_DEFAULT_REGULATION, normalize_regulation_id
 from engine.parser.models import ParsedPokemon
@@ -23,10 +23,11 @@ from engine.vgc_tensor_core.victory_equity import EQUITY_ENGINE_VERSION
 from .migrations import run_migrations
 from .storage import ReplayCoachStorage
 
-DEFAULT_DB_PATH = Path("data/replay_coach_ots.duckdb")
-DEFAULT_TRAINER_1_PASTE = Path("data/teams/char_y_v4.txt")
-DEFAULT_OPPONENT_PASTE = Path("apps/replay_coach/sample_data/matchagotme_ots.txt")
-SLUG_MAP_PATH = Path("assets/slug_map.json")
+_OTS_REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_DB_PATH = _OTS_REPO_ROOT / "data" / "replay_coach_ots.duckdb"
+DEFAULT_TRAINER_1_PASTE = _OTS_REPO_ROOT / "data" / "teams" / "char_y_v4.txt"
+DEFAULT_OPPONENT_PASTE = _OTS_REPO_ROOT / "apps" / "replay_coach" / "sample_data" / "matchagotme_ots.txt"
+SLUG_MAP_PATH = _OTS_REPO_ROOT / "assets" / "slug_map.json"
 SEED_ROSTER_IDS = frozenset({"treces_gc_char_y_v4", "matchagotme_camerupt_tr"})
 
 KNOWN_ARCHETYPES: tuple[str, ...] = (
@@ -311,19 +312,27 @@ def compute_lead_lab_matchup_hash(
     t2_paste: str,
     preset: str,
     engine_version: str = EQUITY_ENGINE_VERSION,
+    regulation: str = STUDIO_DEFAULT_REGULATION,
 ) -> str:
-    """Compute canonical SHA-256 matchup hash for `(trainer_1, trainer_2, preset, engine_version)`."""
+    """Compute canonical SHA-256 matchup hash for `(regulation, trainer_1, trainer_2, preset, engine_version)`."""
     c1 = canonicalize_team_paste(t1_paste)
     c2 = canonicalize_team_paste(t2_paste)
-    raw = f"{str(engine_version).strip()}||{str(preset or 'balanced').strip().lower()}||{c1}||VS||{c2}"
+    reg_id = normalize_regulation_id(regulation, default=STUDIO_DEFAULT_REGULATION)
+    raw = f"{reg_id}||{str(engine_version).strip()}||{str(preset or 'balanced').strip().lower()}||{c1}||VS||{c2}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
-def _compute_paste_pair_key(t1_paste: str, t2_paste: str, preset: str) -> str:
+def _compute_paste_pair_key(
+    t1_paste: str,
+    t2_paste: str,
+    preset: str,
+    regulation: str = STUDIO_DEFAULT_REGULATION,
+) -> str:
     """Engine-version-independent key used to detect outdated Vault entries after equity upgrades."""
     c1 = canonicalize_team_paste(t1_paste)
     c2 = canonicalize_team_paste(t2_paste)
-    raw = f"{str(preset or 'balanced').strip().lower()}||{c1}||VS||{c2}"
+    reg_id = normalize_regulation_id(regulation, default=STUDIO_DEFAULT_REGULATION)
+    raw = f"{reg_id}||{str(preset or 'balanced').strip().lower()}||{c1}||VS||{c2}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -350,9 +359,10 @@ class OTSRosterDatabase:
         self._seed_defaults()
 
     def close(self) -> None:
-        """Close the backing persistent DuckDB connection cleanly and idempotently."""
+        """Close the backing persistent DuckDB connection cleanly when owned by this instance."""
         with self._db_lock:
-            self.storage.close()
+            if self._owns_storage:
+                self.storage.close()
 
     def _init_schema(self) -> None:
         """Create persistent DuckDB tables for OTS rosters and Lead Lab Matchup Vault."""
@@ -662,14 +672,15 @@ class OTSRosterDatabase:
 
     def get_roster(self, roster_id: str) -> Optional[Dict[str, Any]]:
         """Fetch a single stored roster by ID."""
-        row = self.conn.execute(
-            """
-            SELECT roster_id, display_name, trainer_hint, paste_text, species_json, updated_at,
-                   team_scope, archetype, regulation, source_type, opponent_elo, notes
-            FROM ots_rosters WHERE roster_id = ?;
-            """,
-            [roster_id],
-        ).fetchone()
+        with self._db_lock:
+            row = self.conn.execute(
+                """
+                SELECT roster_id, display_name, trainer_hint, paste_text, species_json, updated_at,
+                       team_scope, archetype, regulation, source_type, opponent_elo, notes
+                FROM ots_rosters WHERE roster_id = ?;
+                """,
+                [roster_id],
+            ).fetchone()
         if not row:
             return None
         return self._row_to_roster_dict(row, include_sprites=False)
@@ -677,23 +688,25 @@ class OTSRosterDatabase:
     def list_rosters(self, team_scope: Optional[str] = None) -> List[Dict[str, Any]]:
         """List stored OTS rosters (optionally filtered by `own` / `rival`) ordered by most recently updated."""
         scope_f = str(team_scope or "").strip().lower()
-        if scope_f in ("own", "rival"):
-            rows = self.conn.execute(
-                """
-                SELECT roster_id, display_name, trainer_hint, paste_text, species_json, updated_at,
-                       team_scope, archetype, regulation, source_type, opponent_elo, notes
-                FROM ots_rosters WHERE team_scope = ? ORDER BY updated_at DESC;
-                """,
-                [scope_f],
-            ).fetchall()
-        else:
-            rows = self.conn.execute(
-                """
-                SELECT roster_id, display_name, trainer_hint, paste_text, species_json, updated_at,
-                       team_scope, archetype, regulation, source_type, opponent_elo, notes
-                FROM ots_rosters ORDER BY updated_at DESC;
-                """
-            ).fetchall()
+        with self._db_lock:
+            if scope_f in ("own", "rival"):
+                rows = self.conn.execute(
+                    """
+                    SELECT roster_id, display_name, trainer_hint, paste_text, species_json, updated_at,
+                           team_scope, archetype, regulation, source_type, opponent_elo, notes
+                    FROM ots_rosters WHERE team_scope = ? ORDER BY updated_at DESC;
+                    """,
+                    [scope_f],
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    """
+                    SELECT roster_id, display_name, trainer_hint, paste_text, species_json, updated_at,
+                           team_scope, archetype, regulation, source_type, opponent_elo, notes
+                    FROM ots_rosters ORDER BY updated_at DESC;
+                    """,
+                    [],
+                ).fetchall()
         return [self._row_to_roster_dict(r, include_sprites=True) for r in rows]
 
     def search_rosters(
@@ -868,11 +881,20 @@ class OTSRosterDatabase:
         result_payload: Dict[str, Any],
         tags: str = "",
         engine_version: str = EQUITY_ENGINE_VERSION,
+        regulation: str = STUDIO_DEFAULT_REGULATION,
     ) -> Dict[str, Any]:
         """Persist a completed `90x90` Lead Lab matchup sweep into DuckDB `lead_lab_runs`."""
         preset_norm = str(preset or "balanced").strip().lower()
         eng_ver = str(engine_version or EQUITY_ENGINE_VERSION).strip()
-        m_hash = compute_lead_lab_matchup_hash(t1_paste, t2_paste, preset_norm, engine_version=eng_ver)
+        reg_id = normalize_regulation_id(
+            str(result_payload.get("regulation") or regulation or STUDIO_DEFAULT_REGULATION),
+            default=STUDIO_DEFAULT_REGULATION,
+        )
+        result_payload = dict(result_payload)
+        result_payload.setdefault("regulation", reg_id)
+        m_hash = compute_lead_lab_matchup_hash(
+            t1_paste, t2_paste, preset_norm, engine_version=eng_ver, regulation=reg_id
+        )
         run_id = m_hash
 
         t1_species = list(result_payload.get("t1_species") or self._extract_paste_species(t1_paste))
@@ -952,11 +974,15 @@ class OTSRosterDatabase:
         t2_paste: str,
         preset: str,
         engine_version: str = EQUITY_ENGINE_VERSION,
+        regulation: str = STUDIO_DEFAULT_REGULATION,
     ) -> Optional[Dict[str, Any]]:
-        """Instant cache-hit lookup for `(t1_paste, t2_paste, preset)` (detecting outdated equity versions)."""
+        """Instant cache-hit lookup for `(regulation, t1_paste, t2_paste, preset)`."""
         preset_norm = str(preset or "balanced").strip().lower()
         eng_ver = str(engine_version or EQUITY_ENGINE_VERSION).strip()
-        m_hash = compute_lead_lab_matchup_hash(t1_paste, t2_paste, preset_norm, engine_version=eng_ver)
+        reg_id = normalize_regulation_id(regulation, default=STUDIO_DEFAULT_REGULATION)
+        m_hash = compute_lead_lab_matchup_hash(
+            t1_paste, t2_paste, preset_norm, engine_version=eng_ver, regulation=reg_id
+        )
 
         with self._db_lock:
             row = self.conn.execute(
@@ -974,13 +1000,13 @@ class OTSRosterDatabase:
 
             is_outdated = False
             if row is None:
-                # Check if an older engine version saved this exact matchup + preset
-                pair_key = _compute_paste_pair_key(t1_paste, t2_paste, preset_norm)
+                # Check if an older engine version saved this exact matchup + preset + regulation
+                pair_key = _compute_paste_pair_key(t1_paste, t2_paste, preset_norm, regulation=reg_id)
                 candidates = self.conn.execute(
                     """
                     SELECT run_id, matchup_hash, t1_name, t2_name, t1_species_json, t2_species_json,
                            preset, engine_version, global_nash_value, top_t1_bring_json, top_t2_threat_json,
-                           tags, elapsed_s, created_at, t1_paste, t2_paste
+                           tags, elapsed_s, created_at, t1_paste, t2_paste, payload_json
                     FROM lead_lab_runs
                     WHERE preset = ?
                     ORDER BY created_at DESC
@@ -989,7 +1015,14 @@ class OTSRosterDatabase:
                     [preset_norm],
                 ).fetchall()
                 for cand in candidates:
-                    if _compute_paste_pair_key(str(cand[14]), str(cand[15]), preset_norm) == pair_key:
+                    try:
+                        cand_reg = normalize_regulation_id(
+                            (json.loads(cand[16] or "{}") or {}).get("regulation") or reg_id,
+                            default=reg_id,
+                        )
+                    except Exception:
+                        cand_reg = reg_id
+                    if _compute_paste_pair_key(str(cand[14]), str(cand[15]), preset_norm, regulation=cand_reg) == pair_key:
                         row = cand[:14]
                         is_outdated = str(cand[7]) != eng_ver
                         break
@@ -1234,9 +1267,9 @@ class OTSRosterDatabase:
                     """
                     SELECT payload_json, created_at
                     FROM lead_lab_deep_audits
-                    WHERE audit_key = ? AND engine_version = ?;
+                    WHERE audit_key = ? AND engine_version = ? AND (? IS NULL OR regulation = ?);
                     """,
-                    [legacy_key, eng_v],
+                    [legacy_key, eng_v, reg_filter, reg_filter],
                 ).fetchone()
             if not row:
                 return None
@@ -1269,7 +1302,7 @@ class OTSRosterDatabase:
         payload: Dict[str, Any],
         engine_version: str = EQUITY_ENGINE_VERSION,
         num_mc: int = 128,
-        regulation: str = "reg_mc",
+        regulation: str = STUDIO_DEFAULT_REGULATION,
     ) -> str:
         """Cache a computed `K`-aware deep Turn-1 audit in DuckDB `lead_lab_deep_audits`."""
         k_val = max(8, int(num_mc or 128))
@@ -1314,12 +1347,13 @@ class OTSRosterDatabase:
         return [f"{str(r[0])}__{str(r[1])}" for r in rows]
 
     def get_user_profile(self, profile_key: str = "default") -> Dict[str, Any]:
-        """Return persisted local Studio user settings (nicknames, active regulation, Local LLM config)."""
+        """Return persisted local Studio user settings (nicknames, regulation, LLM, active training team)."""
         with self._db_lock:
             row = self.conn.execute(
                 """
                 SELECT showdown_nicknames, active_regulation, updated_at,
-                       llm_endpoint, llm_model, llm_auto_comment
+                       llm_endpoint, llm_model, llm_auto_comment,
+                       active_team_roster_id, training_milestones_json
                 FROM user_profile_settings
                 WHERE profile_key = ?;
                 """,
@@ -1333,8 +1367,16 @@ class OTSRosterDatabase:
                 "llm_endpoint": "",
                 "llm_model": "",
                 "llm_auto_comment": True,
+                "active_team_roster_id": "",
+                "training_milestones": {},
                 "updated_at": "",
             }
+        try:
+            milestones = json.loads(str(row[7] or "{}"))
+            if not isinstance(milestones, dict):
+                milestones = {}
+        except Exception:
+            milestones = {}
         return {
             "profile_key": str(profile_key or "default"),
             "showdown_nicknames": str(row[0] or ""),
@@ -1342,6 +1384,8 @@ class OTSRosterDatabase:
             "llm_endpoint": str(row[3] or ""),
             "llm_model": str(row[4] or ""),
             "llm_auto_comment": True if row[5] is None else bool(row[5]),
+            "active_team_roster_id": str(row[6] or ""),
+            "training_milestones": milestones,
             "updated_at": str(row[2] or ""),
         }
 
@@ -1352,9 +1396,11 @@ class OTSRosterDatabase:
         llm_endpoint: Optional[str] = None,
         llm_model: Optional[str] = None,
         llm_auto_comment: Optional[bool] = None,
+        active_team_roster_id: Optional[str] = None,
+        training_milestones: Optional[Dict[str, Any]] = None,
         profile_key: str = "default",
     ) -> Dict[str, Any]:
-        """Persist local Studio user settings (nicknames, active regulation & Local LLM profile)."""
+        """Persist local Studio user settings (nicknames, active regulation, LLM & active training team)."""
         curr = self.get_user_profile(profile_key=profile_key)
         nick_val = curr["showdown_nicknames"] if showdown_nicknames is None else str(showdown_nicknames).strip()
         reg_val = normalize_regulation_id(
@@ -1363,16 +1409,34 @@ class OTSRosterDatabase:
         ep_val = curr["llm_endpoint"] if llm_endpoint is None else str(llm_endpoint).strip()
         mod_val = curr["llm_model"] if llm_model is None else str(llm_model).strip()
         auto_val = curr["llm_auto_comment"] if llm_auto_comment is None else bool(llm_auto_comment)
+        team_val = (
+            curr["active_team_roster_id"]
+            if active_team_roster_id is None
+            else str(active_team_roster_id).strip()
+        )
+        ms_val = curr["training_milestones"] if training_milestones is None else dict(training_milestones)
+        ms_json = json.dumps(ms_val, ensure_ascii=False)
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._db_lock:
             self.conn.execute(
                 """
                 INSERT OR REPLACE INTO user_profile_settings (
                     profile_key, showdown_nicknames, active_regulation, updated_at,
-                    llm_endpoint, llm_model, llm_auto_comment
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    llm_endpoint, llm_model, llm_auto_comment,
+                    active_team_roster_id, training_milestones_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
-                [str(profile_key or "default"), nick_val, reg_val, now, ep_val, mod_val, auto_val],
+                [
+                    str(profile_key or "default"),
+                    nick_val,
+                    reg_val,
+                    now,
+                    ep_val,
+                    mod_val,
+                    auto_val,
+                    team_val,
+                    ms_json,
+                ],
             )
         return {
             "profile_key": str(profile_key or "default"),
@@ -1381,165 +1445,24 @@ class OTSRosterDatabase:
             "llm_endpoint": ep_val,
             "llm_model": mod_val,
             "llm_auto_comment": auto_val,
+            "active_team_roster_id": team_val,
+            "training_milestones": ms_val,
             "updated_at": now,
         }
 
-    def save_bo3_session(
-        self,
-        session_id: str,
-        title: str = "",
-        regulation: str = STUDIO_DEFAULT_REGULATION,
-        my_nicknames: str = "",
-        t1_roster_id: Optional[str] = None,
-        t2_roster_id: Optional[str] = None,
-        t1_paste: str = "",
-        t2_paste: str = "",
-        active_game_index: int = 0,
-        summary: Optional[Dict[str, Any]] = None,
-        games: Optional[Sequence[Dict[str, Any]]] = None,
-    ) -> str:
-        """Persist a Bo1/Bo3 coaching session header and its individual games in DuckDB."""
-        sid = str(session_id or "").strip()
-        if not sid:
-            raise ValueError("session_id must not be empty.")
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        reg_id = normalize_regulation_id(regulation)
-        with self._db_lock:
-            existing = self.conn.execute(
-                "SELECT created_at FROM bo3_sessions WHERE session_id = ?;",
-                [sid],
-            ).fetchone()
-            created_at = str(existing[0]) if existing else now
-            self.conn.execute(
-                """
-                INSERT OR REPLACE INTO bo3_sessions (
-                    session_id, title, regulation, my_nicknames,
-                    t1_roster_id, t2_roster_id, t1_paste, t2_paste,
-                    active_game_index, summary_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                """,
-                [
-                    sid,
-                    str(title or ""),
-                    reg_id,
-                    str(my_nicknames or ""),
-                    t1_roster_id,
-                    t2_roster_id,
-                    str(t1_paste or ""),
-                    str(t2_paste or ""),
-                    int(active_game_index or 0),
-                    json.dumps(summary or {}, ensure_ascii=False),
-                    created_at,
-                    now,
-                ],
-            )
-            if games is not None:
-                self.conn.execute("DELETE FROM bo3_session_games WHERE session_id = ?;", [sid])
-                for g in games:
-                    g_num = int(g.get("game_number") or 1)
-                    g_key = f"{sid}:G{g_num}"
-                    self.conn.execute(
-                        """
-                        INSERT OR REPLACE INTO bo3_session_games (
-                            game_key, session_id, game_number, pov_wire,
-                            my_player_name, opp_player_name, raw_input,
-                            parsed_json, telemetry_csv_path, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                        """,
-                        [
-                            g_key,
-                            sid,
-                            g_num,
-                            str(g.get("pov_wire") or "trainer_1"),
-                            str(g.get("my_player_name") or ""),
-                            str(g.get("opp_player_name") or ""),
-                            str(g.get("raw_input") or ""),
-                            json.dumps(g.get("parsed_summary") or {}, ensure_ascii=False),
-                            str(g.get("telemetry_csv_path") or ""),
-                            now,
-                        ],
-                    )
-        return sid
-
-    def load_bo3_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        """Load a persisted Bo1/Bo3 coaching session with games and per-turn analyses."""
-        sid = str(session_id or "").strip()
-        if not sid:
-            return None
-        with self._db_lock:
-            row = self.conn.execute(
-                """
-                SELECT session_id, title, regulation, my_nicknames,
-                       t1_roster_id, t2_roster_id, t1_paste, t2_paste,
-                       active_game_index, summary_json, created_at, updated_at
-                FROM bo3_sessions WHERE session_id = ?;
-                """,
-                [sid],
-            ).fetchone()
-            if not row:
-                return None
-            game_rows = self.conn.execute(
-                """
-                SELECT game_key, game_number, pov_wire, my_player_name, opp_player_name,
-                       raw_input, parsed_json, telemetry_csv_path, updated_at
-                FROM bo3_session_games
-                WHERE session_id = ?
-                ORDER BY game_number ASC;
-                """,
-                [sid],
-            ).fetchall()
-            turn_rows = self.conn.execute(
-                """
-                SELECT turn_key, game_number, turn_number, engine_version, rng_samples,
-                       analysis_json, llm_comment, llm_model, updated_at
-                FROM bo3_turn_analyses
-                WHERE session_id = ?
-                ORDER BY game_number ASC, turn_number ASC;
-                """,
-                [sid],
-            ).fetchall()
-        return {
-            "session_id": str(row[0]),
-            "title": str(row[1]),
-            "regulation": str(row[2]),
-            "my_nicknames": str(row[3]),
-            "t1_roster_id": row[4],
-            "t2_roster_id": row[5],
-            "t1_paste": str(row[6]),
-            "t2_paste": str(row[7]),
-            "active_game_index": int(row[8]),
-            "summary": json.loads(row[9] or "{}"),
-            "created_at": str(row[10]),
-            "updated_at": str(row[11]),
-            "games": [
-                {
-                    "game_key": str(g[0]),
-                    "game_number": int(g[1]),
-                    "pov_wire": str(g[2]),
-                    "my_player_name": str(g[3]),
-                    "opp_player_name": str(g[4]),
-                    "raw_input": str(g[5]),
-                    "parsed_summary": json.loads(g[6] or "{}"),
-                    "telemetry_csv_path": str(g[7]),
-                    "updated_at": str(g[8]),
-                }
-                for g in game_rows
-            ],
-            "turns": [
-                {
-                    "turn_key": str(t[0]),
-                    "game_number": int(t[1]),
-                    "turn_number": int(t[2]),
-                    "engine_version": str(t[3]),
-                    "rng_samples": int(t[4]),
-                    "analysis": json.loads(t[5] or "{}"),
-                    "llm_comment": str(t[6] or ""),
-                    "llm_model": str(t[7] or ""),
-                    "updated_at": str(t[8]),
-                }
-                for t in turn_rows
-            ],
-        }
+    def mark_team_training_milestone(self, roster_id: str, milestone_key: str) -> None:
+        """Record completion of a prep/analyzer milestone (`analyzer`, `speed_tiers`, `damage_matrix`) for `roster_id`."""
+        rid = str(roster_id or "").strip()
+        mkey = str(milestone_key or "").strip()
+        if not rid or not mkey:
+            return
+        prof = self.get_user_profile()
+        milestones = dict(prof.get("training_milestones") or {})
+        entry = dict(milestones.get(rid) or {})
+        entry[mkey] = True
+        entry["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        milestones[rid] = entry
+        self.save_user_profile(training_milestones=milestones)
 
     def save_bo3_turn_analysis(
         self,
@@ -1600,7 +1523,9 @@ class OTSRosterDatabase:
                 """,
                 [str(comment or ""), str(model or ""), now, turn_key],
             )
-            return bool(cur.rowcount)
+            row = cur.fetchone()
+            changed = int(row[0]) if row and row[0] is not None else max(0, int(getattr(cur, "rowcount", 0) or 0))
+            return changed > 0
 
     # ------------------------------------------------------------------
     # Canonical Turn-by-Turn Telemetry Table (`telemetry_turns`)
@@ -1707,8 +1632,9 @@ class OTSRosterDatabase:
         comments_by_turn: Dict[int, str],
         game_number: Optional[int] = None,
         llm_model: str = "",
+        models_by_turn: Optional[Dict[int, str]] = None,
     ) -> int:
-        """Update `comment` and `llm_model` for turns of `match_id` inside DuckDB `telemetry_turns`."""
+        """Update `comment` and per-turn `llm_model` for turns of `match_id` inside DuckDB `telemetry_turns`."""
         mid = str(match_id or "").strip()
         if not mid or not comments_by_turn:
             return 0
@@ -1716,6 +1642,7 @@ class OTSRosterDatabase:
         updated = 0
         with self._db_lock:
             for t_num, cmt in comments_by_turn.items():
+                mod_val = str((models_by_turn or {}).get(int(t_num)) or llm_model or "")
                 if game_number is not None:
                     cur = self.conn.execute(
                         """
@@ -1723,7 +1650,7 @@ class OTSRosterDatabase:
                         SET comment = ?, llm_model = ?, updated_at = ?
                         WHERE match_id = ? AND turn = ? AND game_number = ?;
                         """,
-                        [str(cmt or ""), str(llm_model or ""), now, mid, int(t_num), int(game_number)],
+                        [str(cmt or ""), mod_val, now, mid, int(t_num), int(game_number)],
                     )
                 else:
                     cur = self.conn.execute(
@@ -1732,9 +1659,11 @@ class OTSRosterDatabase:
                         SET comment = ?, llm_model = ?, updated_at = ?
                         WHERE match_id = ? AND turn = ?;
                         """,
-                        [str(cmt or ""), str(llm_model or ""), now, mid, int(t_num)],
+                        [str(cmt or ""), mod_val, now, mid, int(t_num)],
                     )
-                updated += int(getattr(cur, "rowcount", 0) or 0)
+                row = cur.fetchone()
+                changed = int(row[0]) if row and row[0] is not None else max(0, int(getattr(cur, "rowcount", 0) or 0))
+                updated += changed
         return updated
 
     def list_telemetry_turn_rows(

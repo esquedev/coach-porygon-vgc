@@ -570,15 +570,13 @@ def parse_showdown_replay(
     lines = [ln.strip() for ln in log_text.splitlines() if ln.strip()]
     wire_game_num = extract_wire_game_number(log_text)
 
-    species_map, moves_map, items_map, abilities_map, move_meta_map = _build_duckdb_name_lookups()
-
     wire_players: Dict[str, str] = {}
     wire_elos: Dict[str, Optional[int]] = {}
     raw_rating_by_name: Dict[str, int] = {}
-    format_name = "[Gen 9 Champions] VGC 2026 Reg M-C (Bo3)"
+    format_name = "[Gen 9 Champions] VGC 2026 Reg M-D"
     winner: Optional[str] = None
 
-    # Pass 1: identify player names, Elo ratings & format
+    # Pass 1: identify player names, Elo ratings & format BEFORE building DuckDB lookups
     for ln in lines:
         if not ln.startswith("|"):
             continue
@@ -599,6 +597,8 @@ def parse_showdown_replay(
             format_name = toks[2].strip()
         elif cmd == "win" and len(toks) >= 3:
             winner = toks[2].strip()
+
+    species_map, moves_map, items_map, abilities_map, move_meta_map = _build_duckdb_name_lookups()
 
     left_name = wire_players.get(_WIRE_LEFT, "Trainer A")
     right_name = wire_players.get(_WIRE_RIGHT, "Trainer B")
@@ -849,7 +849,6 @@ def parse_showdown_replay(
     turns: List[TurnSnapshot] = []
     cur_turn_snap: Optional[TurnSnapshot] = None
     in_upkeep_phase = False
-    started = False
 
     def set_slot_action(tid: str, sl: str, action: RecordedSlotAction) -> None:
         if cur_turn_snap is None:
@@ -997,7 +996,6 @@ def parse_showdown_replay(
                     existing.spread = copy.deepcopy(db_mon.spread)
 
         elif cmd == "start":
-            started = True
             in_upkeep_phase = False
             in_lead_entry_window = True
             switchin_ability_entries.clear()

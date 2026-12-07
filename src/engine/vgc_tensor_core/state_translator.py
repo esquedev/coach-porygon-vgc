@@ -255,7 +255,6 @@ class ShowdownStateTranslator:
         trainer_2_choices: TensorOrArray,
     ) -> Tuple[List[str], List[str]]:
         """Dynamically reconstruct Showdown wire protocol lines and board summary table on the CPU."""
-        f_pre = _slice_to_cpu_numpy(pre_F)
         p_pre = _slice_to_cpu_numpy(pre_P)
         f_post = _slice_to_cpu_numpy(post_step_res.F)
         p_post = _slice_to_cpu_numpy(post_step_res.P)

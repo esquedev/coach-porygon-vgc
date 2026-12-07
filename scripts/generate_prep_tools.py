@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Zero-AI Headless CLI for Offline Base64 Regulation M-C Prep Tools.
+"""Zero-AI Headless CLI for Offline Base64 Champions (Reg M-C & M-D) Prep Tools.
 
 Generates standalone mobile-ready Base64 HTML reports (Speed Tiers & Damage/KO
-Matrix) for ANY 6-Pokémon Regulation M-C 66-SP team using in-memory DuckDB and
-the vendored `SmogonChampionsCalc` (`@smogon/calc` Gen 0) — zero AI needed.
+Matrix) for ANY 6-Pokémon Champions 66-SP team (`reg_mc` or `reg_md`) using in-memory
+DuckDB and the vendored `SmogonChampionsCalc` (`@smogon/calc` Gen 0) — zero AI needed.
 
 Usage:
     PYTHONPATH=src:. .venv/bin/python scripts/generate_prep_tools.py \\

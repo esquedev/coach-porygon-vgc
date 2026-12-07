@@ -800,7 +800,6 @@ class LogicalConstraintEngine:
         )
 
         # Full-OTS pre-checks for Wide Guard, Quick Guard, and Shadow Tag
-        opp_bench_slots = (opp_bench1_slot, opp_bench2_slot)
         opp_all_alive_slots = [
             s for s in (opp_a_slot, opp_b_slot, opp_bench1_slot, opp_bench2_slot)
             if p_np[s, MonIdx.ALIVE_FLAG] > 0.0
@@ -1266,8 +1265,8 @@ class LogicalConstraintEngine:
         Returns:
             `PrunedSideActionTensorMask` with `[N_valid, 2]` pruned choice pairs.
         """
-        # Lock min_prior_threshold permanently to 0.0 (no heuristic pruning)
-        min_prior_threshold = 0.0
+        # `min_prior_threshold` is intentionally ignored (zero heuristic pruning)
+        _ = min_prior_threshold
         if trainer_id not in ("trainer_1", "trainer_2"):
             raise ValueError(f"trainer_id must be 'trainer_1' or 'trainer_2', got '{trainer_id}'")
 

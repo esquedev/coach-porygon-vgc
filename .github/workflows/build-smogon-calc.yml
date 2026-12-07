@@ -15,12 +15,14 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-smogon-calc:
     name: Build Vendored Champions JS Bundle
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -46,8 +48,14 @@ jobs:
           pip install mini-racer duckdb numpy
 
       - name: Compile tree-shaken smogon_calc_champions.js
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
         run: |
-          python scripts/build_smogon_calc.py --upstream-ref "${{ inputs.upstream_ref }}"
+          if [[ ! "$UPSTREAM_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$UPSTREAM_REF" == -* ]]; then
+            echo "Invalid upstream_ref: $UPSTREAM_REF" >&2
+            exit 1
+          fi
+          python scripts/build_smogon_calc.py --upstream-ref "$UPSTREAM_REF"
 
       - name: Smoke-test rebuilt bundle in V8 sandbox
         env:
@@ -83,8 +91,25 @@ jobs:
             src/engine/damage_calc/vendor/BUILD_META.json
             src/engine/damage_calc/vendor/LICENSE.smogon-damage-calc
 
-      - name: Commit updated bundle to branch (optional)
-        if: inputs.commit_to_branch == true
+  commit-smogon-calc:
+    name: Commit Rebuilt Champions Bundle (Optional)
+    needs: build-smogon-calc
+    if: inputs.commit_to_branch == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download compiled calc bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: smogon-calc-champions-bundle
+          path: src/engine/damage_calc/vendor
+
+      - name: Commit updated bundle to branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

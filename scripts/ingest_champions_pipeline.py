@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
 Showdown Champions Mod Ingestion, Inheritance, and Pruning Pipeline
-File: engine/scripts/ingest_champions_pipeline.py
+File: scripts/ingest_champions_pipeline.py
 
 Fetches canonical base Showdown data + Champions mod overrides, performs
 inheritance overlays, filters out illegal/past records, and saves compact
-Champions-only JSON snapshots to engine/data/showdown/.
+Champions-only JSON snapshots to src/engine/data/showdown/{reg_mc,reg_md}/.
 """
 
 from __future__ import annotations
@@ -339,8 +339,9 @@ def run_pipeline(
         existing_manifest=existing_manifest,
         refresh=refresh,
     )
-    mod_url_base = f"https://raw.githubusercontent.com/smogon/pokemon-showdown/{source_ref}/data/mods/champions"
-    base_url_base = f"https://raw.githubusercontent.com/smogon/pokemon-showdown/{source_ref}/data"
+    fetch_ref = resolved_commit if resolved_commit and resolved_commit != "unknown" else source_ref
+    mod_url_base = f"https://raw.githubusercontent.com/smogon/pokemon-showdown/{fetch_ref}/data/mods/champions"
+    base_url_base = f"https://raw.githubusercontent.com/smogon/pokemon-showdown/{fetch_ref}/data"
 
     print("======================================================================")
     print(f"=== Coach Porygon: Ingesting & Pruning Champions Dataset ({clean_reg}) ===")

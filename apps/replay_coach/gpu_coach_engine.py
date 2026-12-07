@@ -427,7 +427,6 @@ class GPUReplayCoachEngine:
             raise AnalysisCancelledError("Analysis cancelled before turn start.")
         turn_number = int(snap.turn_number)
         active_worker = str(worker_label or ("GPU" if self.device_type == "cuda" else "CPU")).strip()
-        min_prior = 0.0
         turn_logs: List[Dict[str, Any]] = []
 
         def _emit_log(
@@ -998,9 +997,11 @@ class GPUReplayCoachEngine:
 
         # Build roster state summary for UI display (with local species & item sprite URLs)
         P_np = comp.roster_tensor.detach().cpu().numpy()
+        has_official_t2_ots = bool(getattr(replay, "trainer_2_showteam_ots", None))
         board_slots: Dict[str, List[Dict[str, Any]]] = {"trainer_1": [], "trainer_2": []}
         for tid, slots in (("trainer_1", (0, 1, 2, 3)), ("trainer_2", (4, 5, 6, 7))):
             team_obj = snap.battle_state.trainer_1 if tid == "trainer_1" else snap.battle_state.trainer_2
+            is_t2_cts = (tid == "trainer_2") and (not has_official_t2_ots)
             for pos, s in enumerate(slots):
                 sp_name = comp.slot_species[s]
                 mon_obj = team_obj.get_pokemon(sp_name) if sp_name else None
@@ -1026,7 +1027,8 @@ class GPUReplayCoachEngine:
                         "spe": int(round(float(P_np[s, MonIdx.STAT_SPE]))),
                         "protect_prev": bool(P_np[s, MonIdx.PROTECT_COUNTER] > 0.5),
                         "moves": [str(m) for m in (comp.slot_move_names[s] if s < len(comp.slot_move_names) else ()) if m],
-                        "ots_verified": bool(mon_obj and mon_obj.moves),
+                        "ots_verified": bool(mon_obj and mon_obj.moves) and (not is_t2_cts),
+                        "cts_inferred": bool(is_t2_cts),
                     }
                 )
 
@@ -1254,7 +1256,10 @@ class GPUReplayCoachEngine:
                     )
 
         t2_mons = list(snap.battle_state.trainer_2.pokemon_sets.values())
-        ots_inferred = any(m.spread.total_sp == 0 for m in t2_mons) if t2_mons else True
+        has_official_t2_ots = bool(getattr(replay, "trainer_2_showteam_ots", None))
+        ots_inferred = (not has_official_t2_ots) or (
+            any(m.spread.total_sp == 0 for m in t2_mons) if t2_mons else True
+        )
 
         obs_outcome = ObservedTurnOutcome(
             turn=turn_num,

@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Regulation M-C State Tensor Schema & Bilinear One-Hot Lookup Matrices.
+"""Pokémon Champions (Regulation M-C & M-D) State Tensor Schema & Bilinear One-Hot Lookup Matrices.
 
 Defines the exact tensor dimensions, feature slice indices (`FieldIdx`, `MonIdx`,
 `MoveIdx`), and constant linear-algebra operator matrices for the One-Turn VGC
 Tensor Engine under `trainer_1` and `trainer_2` semantics:
 
 1. Global Field Tensor `F`: shape `[..., 26]`
-2. 8-Slot Unified Roster Tensor `P`: shape `[..., 8, 96]`
+2. 8-Slot Unified Roster Tensor `P`: shape `[..., 8, 98]`
    - Slots 0, 1: `trainer_1` Active (`SLOT_TRAINER_1_A`, `SLOT_TRAINER_1_B`)
    - Slots 2, 3: `trainer_1` Bench  (`SLOT_TRAINER_1_BENCH1`, `SLOT_TRAINER_1_BENCH2`)
    - Slots 4, 5: `trainer_2` Active (`SLOT_TRAINER_2_A`, `SLOT_TRAINER_2_B`)

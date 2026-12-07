@@ -4,7 +4,7 @@
 
 Downloads tournament overview, standings/rosters, and usage payloads from MunchStats,
 writes normalized NDJSON (`.jsonl`) archives directly into
-`src/engine/data/munchstats/raw/archive/<tournament_slug>/`, and verifies the
+`src/engine/data/munchstats/<regulation>/raw/archive/<tournament_slug>/`, and verifies the
 ingested dataset immediately through the in-memory DuckDB `VGCDataRegistry`.
 
 Replaces the legacy SQLite (`munchstats.db`) ingestion pipeline completely.
@@ -24,15 +24,13 @@ import urllib.request
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ENGINE_DIR.parent
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
 
 from engine.db_registry import VGCDataRegistry, resolve_munchstats_archive_dir
-from engine.game_rules import DEFAULT_REGULATION, SUPPORTED_REGULATIONS, normalize_regulation_id
+from engine.game_rules import SUPPORTED_REGULATIONS, normalize_regulation_id
 
 DATA_DIR = ENGINE_DIR / "data"
-MUNCHSTATS_DATA_DIR = DATA_DIR / "munchstats"
-RAW_ARCHIVE_DIR = resolve_munchstats_archive_dir(DEFAULT_REGULATION)
+RAW_ARCHIVE_DIR = resolve_munchstats_archive_dir("reg_md")
+FROZEN_REG_MC_ARCHIVE_DIR = resolve_munchstats_archive_dir("reg_mc").resolve()
 MUNCHSTATS_BASE_URL = "https://www.munchstats.com"
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CoachPorygonVGC/2.0"
 
@@ -186,8 +184,21 @@ def archive_tournament_jsonl(
     standings: List[Dict[str, Any]],
     usage: Dict[str, Any],
     archive_root: Path = RAW_ARCHIVE_DIR,
+    allow_overwrite_frozen: bool = False,
 ) -> Tuple[str, Path]:
     """Write `overview.jsonl`, `standings.jsonl`, and `usage.jsonl` for DuckDB auto-globbing."""
+    resolved_root = Path(archive_root).resolve()
+    if (
+        not allow_overwrite_frozen
+        and (
+            resolved_root == FROZEN_REG_MC_ARCHIVE_DIR
+            or FROZEN_REG_MC_ARCHIVE_DIR in resolved_root.parents
+        )
+    ):
+        raise RuntimeError(
+            f"Refusing to write into frozen Regulation M-C archive ({resolved_root}). "
+            "Target regulation 'reg_md' or pass allow_overwrite_frozen=True explicitly."
+        )
     t_name = overview.get("tournament_name") or f"Tournament {tournament_id}"
     slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", t_name.lower().replace(" ", "_")).strip("_")
     if not slug:
@@ -290,4 +301,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if str(SRC_DIR) not in sys.path:
+        sys.path.insert(0, str(SRC_DIR))
     main()

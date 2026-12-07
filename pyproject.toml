@@ -1,10 +1,11 @@
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
+
 [project]
 name = "coach-porygon-vgc"
-version = "0.4.0"
-description = "Non-commercial fan-made GPU-accelerated tensor state machine, Replay Coach Studio, and tournament simulation engine for Pokémon VGC 4v4 Doubles."
+version = "0.8.0"
+description = "Non-commercial fan-made GPU-accelerated tensor state machine, Guided VGC Training Suite, and tournament simulation engine for Pokémon Champions VGC 4v4 Doubles (Regulation M-C & M-D)."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [
@@ -36,26 +37,40 @@ dependencies = [
     "torch>=2.0.0",
     "scipy>=1.10.0",
     "duckdb>=2.0.0",
+    "mini-racer>=0.12.0",
 ]
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
-    "black>=23.0.0",
-    "mypy>=1.5.0",
+    "flake8>=6.1.0",
+    "build>=1.0.0",
+    "twine>=4.0.0",
 ]
 all = [
     "coach-porygon-vgc[dev]"
 ]
+
 [project.urls]
 Homepage = "https://github.com/esquedev/coach-porygon-vgc"
 Repository = "https://github.com/esquedev/coach-porygon-vgc.git"
 "Bug Tracker" = "https://github.com/esquedev/coach-porygon-vgc/issues"
 "Third-Party Notices" = "https://github.com/esquedev/coach-porygon-vgc/blob/main/THIRD_PARTY_NOTICES.md"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["engine*"]
 exclude = ["tests*", "assets*", "scripts*", "apps*"]
+
+[tool.setuptools.package-data]
+engine = [
+    "data/**/*.json",
+    "data/**/*.jsonl",
+    "data/**/*.md",
+    "damage_calc/vendor/**/*",
+]
+
 [tool.pytest.ini_options]
 minversion = "7.0"
 testpaths = ["tests"]

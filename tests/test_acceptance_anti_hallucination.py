@@ -73,7 +73,6 @@ from apps.replay_coach.server import ReplayCoachAppState
 from engine.db_registry import get_registry
 from engine.game_rules import compute_champions_level_50_stats
 from engine.parser.models import ParsedPokemon, StatSpread
-from engine.parser.showdown_parser import parse_showdown_paste
 from engine.solver.game_theory import solve_quantal_response, solve_zero_sum_nash
 from engine.solver.lead_matchup_solver import LeadMatchupSolver
 from engine.state.state_compiler import TurnStateCompiler
@@ -91,7 +90,6 @@ from engine.vgc_tensor_core.schema_and_tables import (
     MonIdx,
     ROSTER_SLOTS,
     SLOT_TRAINER_1_A,
-    SLOT_TRAINER_1_B,
     SLOT_TRAINER_2_A,
     SLOT_TRAINER_2_B,
     TERRAIN_TO_IDX,
@@ -556,7 +554,6 @@ def test_TestAT8_reg_mc_champions_mechanics_and_nerfs_fidelity() -> None:
         AbilityID,
         FieldOpID,
         MoveIdx,
-        SLOT_TRAINER_1_BENCH1,
         SLOT_TRAINER_2_BENCH1,
     )
 

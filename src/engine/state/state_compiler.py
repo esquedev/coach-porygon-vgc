@@ -612,11 +612,11 @@ class TurnStateCompiler:
             )
 
         raw_acc = info.get("accuracy")
-        if raw_acc is True or raw_acc is None:
+        if raw_acc is True or raw_acc is None or (isinstance(raw_acc, str) and raw_acc.strip().lower() == "true"):
             accuracy = 101  # Never-miss sentinel
         else:
             try:
-                accuracy = int(raw_acc)
+                accuracy = int(float(raw_acc))
             except (TypeError, ValueError):
                 accuracy = 100
 

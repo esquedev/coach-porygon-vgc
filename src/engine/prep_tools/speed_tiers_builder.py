@@ -105,10 +105,10 @@ def _short_display_label(mon: ParsedPokemon, mega_name: Optional[str]) -> str:
 
 def build_speed_tiers_payload(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 50,
 ) -> SpeedTiersPayload:
-    """Build the complete Speed Tiers data & Base64 sprite payload for any Reg M-C team."""
+    """Build the complete Speed Tiers data & Base64 sprite payload for any Champions team."""
     team_mons = _extract_unique_team(paste_text)
     snapshot = get_top_n_meta_snapshot(top_n=max(top_n, 50))
     entries = snapshot.entries[: max(1, min(int(top_n), len(snapshot.entries)))]

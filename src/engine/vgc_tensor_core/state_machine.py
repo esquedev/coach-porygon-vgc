@@ -34,7 +34,6 @@ from .phases_pre_attack import (
     T_GRASSY,
     T_MISTY,
     T_NONE,
-    T_PSYCHIC,
     W_CLEAR,
     W_RAIN,
     W_SAND,
@@ -50,10 +49,6 @@ from .schema_and_tables import (
     ItemID,
     MonIdx,
     ROSTER_SLOTS,
-    SLOT_TRAINER_1_A,
-    SLOT_TRAINER_1_B,
-    SLOT_TRAINER_2_A,
-    SLOT_TRAINER_2_B,
     TYPE_TO_IDX,
     build_bilinear_lookup_tables,
 )
@@ -177,7 +172,7 @@ def _execute_end_of_turn_torch(
         M_moves = M_moves.clone()
 
     device = P.device
-    B1, B2, K = P.shape[0], P.shape[1], P.shape[2]
+    B1, B2 = P.shape[0], P.shape[1]
     active_slot_tensor = torch.tensor(ACTIVE_SLOTS, dtype=torch.long, device=device)
 
     active_hp_cur = P[:, :, :, active_slot_tensor, MonIdx.HP_CUR]
@@ -710,15 +705,13 @@ def execute_end_of_turn(
 # =============================================================================
 
 from .victory_equity import (
-    EQUITY_ENGINE_VERSION,
-    VictoryEquityBreakdown,
     VictoryEquityWeights,
     compute_victory_equity_torch,
 )
 
 def compute_per_thread_board_utility_torch(
     F_eot: "torch.Tensor",  # [B1, B2, K, 26]
-    P_eot: "torch.Tensor",  # [B1, B2, K, 8, 96]
+    P_eot: "torch.Tensor",  # [B1, B2, K, 8, 98]
     extra_volatiles: Optional[Dict[str, "torch.Tensor"]] = None,
     M_moves: Optional["torch.Tensor"] = None,
     tables: Optional[BilinearLookupTables] = None,

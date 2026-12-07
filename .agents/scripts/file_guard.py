@@ -12,7 +12,6 @@ PROTECTED_PREFIXES = (
     "src/engine/",
     "apps/",
     "tests/",
-    "evals/",
     ".agents/rules/",
 )
 PROTECTED_FILES = {

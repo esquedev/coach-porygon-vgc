@@ -6,20 +6,8 @@ from pathlib import Path
 import unittest
 
 from engine.db_registry import get_registry
-from engine.modes.mode_analyzer import (
-    ALL_TYPES,
-    LeadEvaluation,
-    LeadPair,
-    ModeEvaluation,
-    TeamMemberData,
-    TeamMode,
-    TeamModeAnalyzer,
-)
-from engine.modes.archetype_matcher import (
-    ArchetypeMatchupPlan,
-    TournamentArchetype,
-    TournamentArchetypeMatcher,
-)
+from engine.modes.mode_analyzer import TeamModeAnalyzer
+from engine.modes.archetype_matcher import TournamentArchetypeMatcher
 from scripts.build_sprite_slug_map import SLUG_MAP_PATH, build_slug_map, normalize_slug
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

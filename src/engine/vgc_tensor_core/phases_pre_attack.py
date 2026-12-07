@@ -77,7 +77,6 @@ from .schema_and_tables import (
     SLOT_TRAINER_2_B,
     SLOT_TRAINER_2_BENCH1,
     SLOT_TRAINER_2_BENCH2,
-    STATUS_TO_IDX,
     TERRAIN_TO_IDX,
     TYPE_TO_IDX,
     WEATHER_TO_IDX,

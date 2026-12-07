@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--endpoint", default=DEFAULT_LOCAL_LLM_URL, help="Local LLM base URL")
     parser.add_argument("--model", default=DEFAULT_LOCAL_LLM_MODEL, help="Local instruct model name")
     parser.add_argument("--lang", choices=("en", "es"), default="en", help="Comment language")
+    parser.add_argument("--style", choices=("vgc", "scientific"), default="vgc", help="Coaching style register")
     parser.add_argument("--timeout", type=float, default=20.0, help="HTTP request timeout per turn (s)")
     parser.add_argument("--dry-run", action="store_true", help="Do not modify CSV on disk")
     parser.add_argument("--no-fallback", action="store_true", help="Fail instead of deterministic witness fallback")
@@ -53,9 +54,11 @@ def main(argv: list[str] | None = None) -> int:
             base_url=args.endpoint,
             model=args.model,
             lang=args.lang,
+            style=args.style,
             timeout_s=args.timeout,
             allow_fallback=not args.no_fallback,
             dry_run=bool(args.dry_run),
+            regulation=args.regulation or "reg_md",
         )
     print(json.dumps({"llm_probe": status, **res}, indent=2, ensure_ascii=False))
     return 0

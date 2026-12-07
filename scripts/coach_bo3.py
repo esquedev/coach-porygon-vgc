@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Coach Porygon VGC v2 — Headless Bo1 / Bo3 OTS 66-SP & Tensor Core CLI.
 
-Unifies the complete Regulation M-C Zero-AI analysis pipeline in a single CLI:
+Unifies the complete Pokémon Champions (Regulation M-C & M-D) Zero-AI analysis pipeline in a single CLI:
 1. Parses 1 to 3 Pokémon Showdown replays (`.html`, `.log`, `.txt`) via the
    lossless wire-protocol parser (`apps.replay_coach.protocol_parser`).
 2. Pools Turn-0 ability order, same-priority speed order, exact integer HP hits,
@@ -325,57 +325,62 @@ def _run_coach_bo3(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory(prefix="porygon_cli_") as tmp_dir:
         tmp_db = Path(tmp_dir) / "cli_ots.duckdb"
-        ots_db = OTSRosterDatabase(db_path=tmp_db)
-        gpu_engine = GPUReplayCoachEngine(ots_db=ots_db, device=args.device)
         app_state = ReplayCoachAppState(preload_sample=False, db_path=tmp_db, device=args.device) if args.export_csv else None
-
-        turn_filter = set(args.turns) if args.turns else None
-        for idx, (rp, raw_txt) in enumerate(zip(replay_paths, raw_replays), 1):
-            final_replay = parse_showdown_replay(
-                raw_txt,
-                pov_trainer=resolved_pov,
-                trainer_1_ots_sets=t1_sets_canon,
-                trainer_2_ots_sets=t2_solved_canon,
-                game_index=idx,
-            )
-            results: List[Dict[str, Any]] = []
-            results_by_turn: Dict[int, Dict[str, Any]] = {}
-            for snap in final_replay.turns:
-                if turn_filter is not None and snap.turn_number not in turn_filter:
-                    continue
-                res = gpu_engine.analyze_turn(
-                    final_replay,
-                    turn_number=snap.turn_number,
-                    num_mc=max(8, int(args.rng_samples)),
-                    enable_two_ply=bool(args.two_ply),
+        ots_db = app_state.ots_db if app_state is not None else OTSRosterDatabase(db_path=tmp_db)
+        gpu_engine = app_state.gpu_engine if app_state is not None else GPUReplayCoachEngine(ots_db=ots_db, device=args.device)
+        try:
+            turn_filter = set(args.turns) if args.turns else None
+            for idx, (rp, raw_txt) in enumerate(zip(replay_paths, raw_replays), 1):
+                final_replay = parse_showdown_replay(
+                    raw_txt,
+                    pov_trainer=resolved_pov,
+                    trainer_1_ots_sets=t1_sets_canon,
+                    trainer_2_ots_sets=t2_solved_canon,
+                    game_index=idx,
                 )
-                results.append(res)
-                results_by_turn[snap.turn_number] = res
+                results: List[Dict[str, Any]] = []
+                results_by_turn: Dict[int, Dict[str, Any]] = {}
+                for snap in final_replay.turns:
+                    if turn_filter is not None and snap.turn_number not in turn_filter:
+                        continue
+                    res = gpu_engine.analyze_turn(
+                        final_replay,
+                        turn_number=snap.turn_number,
+                        num_mc=max(8, int(args.rng_samples)),
+                        enable_two_ply=bool(args.two_ply),
+                    )
+                    results.append(res)
+                    results_by_turn[snap.turn_number] = res
 
-            if results:
-                print(
-                    _format_game_audit_gfm(
-                        game_index=idx,
-                        filename=rp.name,
-                        replay=final_replay,
-                        turn_results=results,
+                if results:
+                    print(
+                        _format_game_audit_gfm(
+                            game_index=idx,
+                            filename=rp.name,
+                            replay=final_replay,
+                            turn_results=results,
+                            lang=args.lang,
+                            style=args.style,
+                        )
+                    )
+                    print()
+
+                if app_state is not None and results_by_turn:
+                    app_state.replay = final_replay
+                    exp = app_state.export_match_telemetry_csv(
+                        team_folder=args.export_csv,
+                        turn_results=results_by_turn,
                         lang=args.lang,
                         style=args.style,
                     )
-                )
-                print()
-
-            if app_state is not None and results_by_turn:
-                app_state.replay = final_replay
-                exp = app_state.export_match_telemetry_csv(
-                    team_folder=args.export_csv,
-                    turn_results=results_by_turn,
-                    lang=args.lang,
-                    style=args.style,
-                )
-                print(
-                    f"Exported Game {idx} telemetry ({exp['turns_written']} turns) -> `{exp['csv_path']}`\n"
-                )
+                    print(
+                        f"Exported Game {idx} telemetry ({exp['turns_written']} turns) -> `{exp['csv_path']}`\n"
+                    )
+        finally:
+            if app_state is not None:
+                app_state.close()
+            else:
+                ots_db.close()
 
     return 0
 

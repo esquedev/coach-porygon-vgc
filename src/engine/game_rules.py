@@ -24,6 +24,7 @@ REGULATION_PROFILES: Dict[str, Dict[str, object]] = {
         "mega_priority": 5.5,
         "tera_allowed": False,
         "commander_enabled": False,
+        "frozen": True,
     },
     "reg_md": {
         "id": "reg_md",
@@ -35,6 +36,7 @@ REGULATION_PROFILES: Dict[str, Dict[str, object]] = {
         "mega_priority": 5.5,
         "tera_allowed": False,
         "commander_enabled": True,
+        "frozen": False,
     },
 }
 

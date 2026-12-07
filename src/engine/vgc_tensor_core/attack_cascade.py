@@ -64,7 +64,6 @@ from .phases_pre_attack import (
     compute_quick_claw_bonus_torch,
 )
 from .rng_engine import (
-    CARTRIDGE_16_ROLLS,
     RNGEventID,
     counter_uniform_0_100_torch,
     spin_wheel_crit_gate,
@@ -108,9 +107,6 @@ if HAS_TORCH:
     TensorOrArray = Union["torch.Tensor", np.ndarray]
 else:
     TensorOrArray = np.ndarray
-
-# Backward-compatible alias for formatters
-CARTRIDGE_ROLLS: Tuple[float, ...] = CARTRIDGE_16_ROLLS
 
 STAGE_MULTIPLIERS: Tuple[float, ...] = (
     2.0 / 8.0,  # -6
