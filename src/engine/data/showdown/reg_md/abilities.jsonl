@@ -1,0 +1,228 @@
+{"flags": {}, "name": "Adaptability", "rating": 4, "num": 91, "id": "adaptability"}
+{"onModifyTypePriority": -1, "onBasePowerPriority": 23, "flags": {}, "name": "Aerilate", "rating": 4, "num": 184, "id": "aerilate"}
+{"onDamagingHitOrder": 1, "flags": {}, "name": "Aftermath", "rating": 2, "num": 106, "id": "aftermath"}
+{"onBasePowerPriority": 21, "flags": {}, "name": "Analytic", "rating": 2.5, "num": 148, "id": "analytic"}
+{"flags": {}, "name": "Anger Point", "rating": 1, "num": 83, "id": "angerpoint"}
+{"flags": {}, "name": "Anticipation", "rating": 0.5, "num": 107, "id": "anticipation"}
+{"flags": {"breakable": 1}, "name": "Armor Tail", "rating": 2.5, "num": 296, "id": "armortail"}
+{"flags": {"breakable": 1}, "name": "Aroma Veil", "rating": 2, "num": 165, "id": "aromaveil"}
+{"isNonstandard": null, "flags": {"breakable": 1}, "name": "Aura Guard", "rating": 3.5, "num": 319, "id": "auraguard"}
+{"onCriticalHit": false, "flags": {"breakable": 1}, "name": "Battle Armor", "rating": 1, "num": 4, "id": "battlearmor"}
+{"onModifyMovePriority": -1, "flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1, "failskillswap": 1, "cantsuppress": 1}, "name": "Battle Bond", "rating": 3.5, "num": 210, "id": "battlebond"}
+{"flags": {}, "name": "Berserk", "rating": 2, "num": 201, "id": "berserk"}
+{"flags": {"breakable": 1}, "name": "Big Pecks", "rating": 0.5, "num": 145, "id": "bigpecks"}
+{"onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Blaze", "rating": 2, "num": 66, "id": "blaze"}
+{"flags": {"breakable": 1}, "name": "Bulletproof", "rating": 3, "num": 171, "id": "bulletproof"}
+{"flags": {}, "name": "Cheek Pouch", "rating": 2, "num": 167, "id": "cheekpouch"}
+{"flags": {}, "name": "Chlorophyll", "rating": 3, "num": 34, "id": "chlorophyll"}
+{"flags": {"breakable": 1}, "name": "Clear Body", "rating": 2, "num": 29, "id": "clearbody"}
+{"suppressWeather": true, "flags": {}, "name": "Cloud Nine", "rating": 1.5, "num": 13, "id": "cloudnine"}
+{"flags": {}, "name": "Color Change", "rating": 0, "num": 16, "id": "colorchange"}
+{"onAnySwitchInPriority": -2, "flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1, "failskillswap": 1}, "name": "Commander", "rating": 0, "num": 279, "id": "commander"}
+{"flags": {}, "name": "Competitive", "rating": 2.5, "num": 172, "id": "competitive"}
+{"onSourceModifyAccuracyPriority": -1, "flags": {}, "name": "Compound Eyes", "rating": 3, "num": 14, "id": "compoundeyes"}
+{"flags": {"breakable": 1}, "name": "Contrary", "rating": 4.5, "num": 126, "id": "contrary"}
+{"flags": {}, "name": "Corrosion", "rating": 2.5, "num": 212, "id": "corrosion"}
+{"onSwitchInPriority": -2, "flags": {}, "name": "Costar", "rating": 0, "num": 294, "id": "costar"}
+{"onResidualOrder": 28, "onResidualSubOrder": 2, "flags": {}, "name": "Cud Chew", "rating": 2, "num": 291, "id": "cudchew"}
+{"flags": {}, "name": "Curious Medicine", "rating": 0, "num": 261, "id": "curiousmedicine"}
+{"flags": {}, "name": "Cursed Body", "rating": 2, "num": 130, "id": "cursedbody"}
+{"flags": {}, "name": "Cute Charm", "rating": 0.5, "num": 56, "id": "cutecharm"}
+{"flags": {"breakable": 1}, "name": "Damp", "rating": 0.5, "num": 6, "id": "damp"}
+{"flags": {}, "name": "Defiant", "rating": 3, "num": 128, "id": "defiant"}
+{"onDamagePriority": 1, "flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1, "failskillswap": 1, "cantsuppress": 1, "breakable": 1, "notransform": 1}, "name": "Disguise", "rating": 3.5, "num": 209, "id": "disguise"}
+{"flags": {}, "name": "Download", "rating": 3.5, "num": 88, "id": "download"}
+{"isNonstandard": null, "onModifyTypePriority": -1, "onBasePowerPriority": 23, "flags": {}, "name": "Dragonize", "rating": 4, "num": 312, "id": "dragonize"}
+{"onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Dragon's Maw", "rating": 3.5, "num": 263, "id": "dragonsmaw"}
+{"flags": {}, "name": "Drizzle", "rating": 4, "num": 2, "id": "drizzle"}
+{"flags": {}, "name": "Drought", "rating": 4, "num": 70, "id": "drought"}
+{"onSourceBasePowerPriority": 17, "flags": {"breakable": 1}, "name": "Dry Skin", "rating": 3, "num": 87, "id": "dryskin"}
+{"flags": {}, "name": "Early Bird", "rating": 1.5, "num": 48, "id": "earlybird"}
+{"flags": {"breakable": 1}, "name": "Earth Eater", "rating": 3.5, "num": 297, "id": "eartheater"}
+{"isNonstandard": null, "flags": {"breakable": 1}, "name": "Eelevate", "rating": 4, "num": 313, "id": "eelevate"}
+{"flags": {}, "name": "Effect Spore", "rating": 2, "num": 27, "id": "effectspore"}
+{"flags": {}, "name": "Electric Surge", "rating": 4, "num": 226, "id": "electricsurge"}
+{"onDamagingHitOrder": 1, "flags": {}, "name": "Electromorphosis", "rating": 3, "num": 280, "id": "electromorphosis"}
+{"flags": {}, "name": "Emergency Exit", "rating": 1, "num": 194, "id": "emergencyexit"}
+{"onAnyBasePowerPriority": 20, "flags": {}, "name": "Fairy Aura", "rating": 3, "num": 187, "id": "fairyaura"}
+{"flags": {"breakable": 1}, "name": "Filter", "rating": 3, "num": 111, "id": "filter"}
+{"isNonstandard": null, "onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Fire Mane", "rating": 3.5, "num": 316, "id": "firemane"}
+{"flags": {}, "name": "Flame Body", "rating": 2, "num": 49, "id": "flamebody"}
+{"flags": {"breakable": 1}, "name": "Flash Fire", "rating": 3.5, "num": 18, "id": "flashfire"}
+{"flags": {"breakable": 1}, "name": "Flower Veil", "rating": 0, "num": 166, "id": "flowerveil"}
+{"flags": {"breakable": 1}, "name": "Fluffy", "rating": 3.5, "num": 218, "id": "fluffy"}
+{"onSwitchInPriority": -2, "flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1}, "name": "Forecast", "rating": 2, "num": 59, "id": "forecast"}
+{"flags": {}, "name": "Forewarn", "rating": 0.5, "num": 108, "id": "forewarn"}
+{"flags": {"breakable": 1}, "name": "Friend Guard", "rating": 0, "num": 132, "id": "friendguard"}
+{"flags": {}, "name": "Frisk", "rating": 1.5, "num": 119, "id": "frisk"}
+{"onModifyDefPriority": 6, "flags": {"breakable": 1}, "name": "Fur Coat", "rating": 4, "num": 169, "id": "furcoat"}
+{"flags": {}, "name": "Gale Wings", "rating": 1.5, "num": 177, "id": "galewings"}
+{"flags": {}, "name": "Gluttony", "rating": 1.5, "num": 82, "id": "gluttony"}
+{"flags": {"breakable": 1}, "name": "Good as Gold", "rating": 5, "num": 283, "id": "goodasgold"}
+{"flags": {}, "name": "Gooey", "rating": 2, "num": 183, "id": "gooey"}
+{"onModifyDefPriority": 6, "flags": {"breakable": 1}, "name": "Grass Pelt", "rating": 0.5, "num": 179, "id": "grasspelt"}
+{"flags": {}, "name": "Grassy Surge", "rating": 4, "num": 229, "id": "grassysurge"}
+{"onDragOutPriority": 1, "onTryBoostPriority": 2, "flags": {"breakable": 1}, "name": "Guard Dog", "rating": 2, "num": 275, "id": "guarddog"}
+{"onModifyAtkPriority": 5, "flags": {}, "name": "Guts", "rating": 3.5, "num": 62, "id": "guts"}
+{"onResidualOrder": 28, "onResidualSubOrder": 2, "flags": {}, "name": "Harvest", "rating": 2.5, "num": 139, "id": "harvest"}
+{"onResidualOrder": 5, "onResidualSubOrder": 3, "flags": {}, "name": "Healer", "rating": 0, "num": 131, "id": "healer"}
+{"onSourceModifyAtkPriority": 6, "onSourceModifySpAPriority": 5, "flags": {"breakable": 1}, "name": "Heatproof", "rating": 2, "num": 85, "id": "heatproof"}
+{"onModifyWeightPriority": 1, "flags": {"breakable": 1}, "name": "Heavy Metal", "rating": 0, "num": 134, "id": "heavymetal"}
+{"onSwitchInPriority": -2, "flags": {}, "name": "Hospitality", "rating": 0, "num": 299, "id": "hospitality"}
+{"onModifyAtkPriority": 5, "flags": {}, "name": "Huge Power", "rating": 5, "num": 37, "id": "hugepower"}
+{"onResidualOrder": 29, "flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1, "failskillswap": 1, "notransform": 1}, "name": "Hunger Switch", "rating": 1, "num": 258, "id": "hungerswitch"}
+{"onModifyAtkPriority": 5, "onSourceModifyAccuracyPriority": -1, "flags": {}, "name": "Hustle", "rating": 3.5, "num": 55, "id": "hustle"}
+{"onResidualOrder": 5, "onResidualSubOrder": 3, "flags": {}, "name": "Hydration", "rating": 1.5, "num": 93, "id": "hydration"}
+{"flags": {"breakable": 1}, "name": "Hyper Cutter", "rating": 1.5, "num": 52, "id": "hypercutter"}
+{"flags": {}, "name": "Ice Body", "rating": 1, "num": 115, "id": "icebody"}
+{"flags": {"breakable": 1}, "name": "Illuminate", "rating": 0.5, "num": 35, "id": "illuminate"}
+{"flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1, "failskillswap": 1}, "name": "Illusion", "rating": 4.5, "num": 149, "id": "illusion"}
+{"flags": {"breakable": 1}, "name": "Immunity", "rating": 2, "num": 17, "id": "immunity"}
+{"flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1}, "name": "Imposter", "rating": 5, "num": 150, "id": "imposter"}
+{"flags": {}, "name": "Infiltrator", "rating": 2.5, "num": 151, "id": "infiltrator"}
+{"onDamagingHitOrder": 1, "flags": {}, "name": "Innards Out", "rating": 4, "num": 215, "id": "innardsout"}
+{"flags": {"breakable": 1}, "name": "Inner Focus", "rating": 1, "num": 39, "id": "innerfocus"}
+{"flags": {"breakable": 1}, "name": "Insomnia", "rating": 1.5, "num": 15, "id": "insomnia"}
+{"flags": {}, "name": "Intimidate", "rating": 3.5, "num": 22, "id": "intimidate"}
+{"onBasePowerPriority": 23, "flags": {}, "name": "Iron Fist", "rating": 3, "num": 89, "id": "ironfist"}
+{"flags": {}, "name": "Justified", "rating": 2.5, "num": 154, "id": "justified"}
+{"flags": {"breakable": 1}, "name": "Keen Eye", "rating": 0.5, "num": 51, "id": "keeneye"}
+{"onSwitchInPriority": 1, "flags": {}, "name": "Klutz", "rating": -1, "num": 103, "id": "klutz"}
+{"flags": {"breakable": 1}, "name": "Leaf Guard", "rating": 0.5, "num": 102, "id": "leafguard"}
+{"flags": {"breakable": 1}, "name": "Levitate", "rating": 3.5, "num": 26, "id": "levitate"}
+{"flags": {}, "name": "Libero", "rating": 4, "num": 236, "id": "libero"}
+{"flags": {"breakable": 1}, "name": "Light Metal", "rating": 1, "num": 135, "id": "lightmetal"}
+{"flags": {"breakable": 1}, "name": "Lightning Rod", "rating": 3, "num": 31, "id": "lightningrod"}
+{"flags": {"breakable": 1}, "name": "Limber", "rating": 2, "num": 7, "id": "limber"}
+{"flags": {}, "name": "Liquid Ooze", "rating": 2.5, "num": 64, "id": "liquidooze"}
+{"onModifyTypePriority": -1, "flags": {}, "name": "Liquid Voice", "rating": 1.5, "num": 204, "id": "liquidvoice"}
+{"flags": {}, "name": "Long Reach", "rating": 1, "num": 203, "id": "longreach"}
+{"onTryHitPriority": 1, "flags": {"breakable": 1}, "name": "Magic Bounce", "rating": 4, "num": 156, "id": "magicbounce"}
+{"flags": {}, "name": "Magic Guard", "rating": 4, "num": 98, "id": "magicguard"}
+{"flags": {}, "name": "Magician", "rating": 1, "num": 170, "id": "magician"}
+{"flags": {"breakable": 1}, "name": "Magma Armor", "rating": 0.5, "num": 40, "id": "magmaarmor"}
+{"onModifyDefPriority": 6, "flags": {"breakable": 1}, "name": "Marvel Scale", "rating": 2.5, "num": 63, "id": "marvelscale"}
+{"onBasePowerPriority": 19, "flags": {}, "name": "Mega Launcher", "rating": 3, "num": 178, "id": "megalauncher"}
+{"isNonstandard": null, "onWeatherModifyDamagePriority": 1, "flags": {}, "name": "Mega Sol", "rating": 3, "num": 315, "id": "megasol"}
+{"flags": {}, "name": "Merciless", "rating": 1.5, "num": 196, "id": "merciless"}
+{"onSwitchInPriority": -1, "flags": {}, "name": "Mimicry", "rating": 0, "num": 250, "id": "mimicry"}
+{"onModifySpAPriority": 5, "flags": {}, "name": "Minus", "rating": 0, "num": 58, "id": "minus"}
+{"flags": {"breakable": 1}, "name": "Mirror Armor", "rating": 2, "num": 240, "id": "mirrorarmor"}
+{"flags": {}, "name": "Mold Breaker", "rating": 3, "num": 104, "id": "moldbreaker"}
+{"onResidualOrder": 28, "onResidualSubOrder": 2, "flags": {}, "name": "Moody", "rating": 5, "num": 141, "id": "moody"}
+{"flags": {"breakable": 1}, "name": "Motor Drive", "rating": 3, "num": 78, "id": "motordrive"}
+{"flags": {}, "name": "Moxie", "rating": 3, "num": 153, "id": "moxie"}
+{"flags": {"breakable": 1}, "name": "Multiscale", "rating": 3.5, "num": 136, "id": "multiscale"}
+{"flags": {}, "name": "Mummy", "rating": 2, "num": 152, "id": "mummy"}
+{"flags": {}, "name": "Natural Cure", "rating": 2.5, "num": 30, "onCheckShow": null, "id": "naturalcure"}
+{"onAnyInvulnerabilityPriority": 1, "flags": {}, "name": "No Guard", "rating": 4, "num": 99, "id": "noguard"}
+{"flags": {"breakable": 1}, "name": "Oblivious", "rating": 1.5, "num": 12, "id": "oblivious"}
+{"onAnySwitchInPriority": -3, "onResidualOrder": 29, "flags": {}, "name": "Opportunist", "rating": 3, "num": 290, "id": "opportunist"}
+{"onTryHitPriority": 1, "flags": {"breakable": 1}, "name": "Overcoat", "rating": 2, "num": 142, "id": "overcoat"}
+{"onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Overgrow", "rating": 2, "num": 65, "id": "overgrow"}
+{"flags": {"breakable": 1}, "name": "Own Tempo", "rating": 1.5, "num": 20, "id": "owntempo"}
+{"flags": {}, "name": "Parental Bond", "rating": 4.5, "num": 185, "id": "parentalbond"}
+{"flags": {}, "name": "Pickpocket", "rating": 1, "num": 124, "id": "pickpocket"}
+{"onResidualOrder": 28, "onResidualSubOrder": 2, "flags": {}, "name": "Pickup", "rating": 0.5, "num": 53, "id": "pickup"}
+{"isNonstandard": null, "flags": {}, "name": "Piercing Drill", "rating": 1, "num": 311, "id": "piercingdrill"}
+{"onModifyTypePriority": -1, "onBasePowerPriority": 23, "flags": {}, "name": "Pixilate", "rating": 4, "num": 182, "id": "pixilate"}
+{"onModifySpAPriority": 5, "flags": {}, "name": "Plus", "rating": 0, "num": 57, "id": "plus"}
+{"onDamagePriority": 1, "flags": {}, "name": "Poison Heal", "rating": 4, "num": 90, "id": "poisonheal"}
+{"flags": {}, "name": "Poison Point", "rating": 1.5, "num": 38, "id": "poisonpoint"}
+{"flags": {}, "name": "Poison Touch", "rating": 2, "num": 143, "id": "poisontouch"}
+{"flags": {}, "name": "Prankster", "rating": 4, "num": 158, "id": "prankster"}
+{"flags": {}, "name": "Pressure", "rating": 2.5, "num": 46, "id": "pressure"}
+{"flags": {}, "name": "Protean", "rating": 4, "num": 168, "id": "protean"}
+{"flags": {}, "name": "Psychic Surge", "rating": 4, "num": 227, "id": "psychicsurge"}
+{"onBasePowerPriority": 7, "flags": {"breakable": 1}, "name": "Punk Rock", "rating": 3.5, "num": 244, "id": "punkrock"}
+{"onModifyAtkPriority": 5, "flags": {}, "name": "Pure Power", "rating": 5, "num": 74, "id": "purepower"}
+{"onSourceModifyAtkPriority": 6, "onSourceModifySpAPriority": 5, "flags": {"breakable": 1}, "name": "Purifying Salt", "rating": 4, "num": 272, "id": "purifyingsalt"}
+{"flags": {"breakable": 1}, "name": "Queenly Majesty", "rating": 2.5, "num": 214, "id": "queenlymajesty"}
+{"onFractionalPriorityPriority": -1, "flags": {}, "name": "Quick Draw", "rating": 2.5, "num": 259, "id": "quickdraw"}
+{"flags": {}, "name": "Quick Feet", "rating": 2.5, "num": 95, "id": "quickfeet"}
+{"flags": {}, "name": "Rain Dish", "rating": 1.5, "num": 44, "id": "raindish"}
+{"flags": {}, "name": "Rattled", "rating": 1, "num": 155, "id": "rattled"}
+{"flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1}, "name": "Receiver", "rating": 0, "num": 222, "id": "receiver"}
+{"onBasePowerPriority": 23, "flags": {}, "name": "Reckless", "rating": 3, "num": 120, "id": "reckless"}
+{"onModifyTypePriority": -1, "onBasePowerPriority": 23, "flags": {}, "name": "Refrigerate", "rating": 4, "num": 174, "id": "refrigerate"}
+{"flags": {}, "name": "Regenerator", "rating": 4.5, "num": 144, "id": "regenerator"}
+{"onSourceModifyDamagePriority": -1, "onTryEatItemPriority": -1, "flags": {}, "name": "Ripen", "rating": 2, "num": 247, "id": "ripen"}
+{"onBasePowerPriority": 24, "flags": {}, "name": "Rivalry", "rating": 0, "num": 79, "id": "rivalry"}
+{"flags": {}, "name": "Rock Head", "rating": 3, "num": 69, "id": "rockhead"}
+{"onDamagingHitOrder": 1, "flags": {}, "name": "Rough Skin", "rating": 2.5, "num": 24, "id": "roughskin"}
+{"flags": {}, "name": "Run Away", "rating": 0, "num": 50, "onTrapPokemonPriority": -10, "onMaybeTrapPokemonPriority": -10, "id": "runaway"}
+{"onBasePowerPriority": 21, "flags": {}, "name": "Sand Force", "rating": 2, "num": 159, "id": "sandforce"}
+{"flags": {}, "name": "Sand Rush", "rating": 3, "num": 146, "id": "sandrush"}
+{"flags": {}, "name": "Sand Spit", "rating": 1, "num": 245, "id": "sandspit"}
+{"flags": {}, "name": "Sand Stream", "rating": 4, "num": 45, "id": "sandstream"}
+{"onModifyAccuracyPriority": -1, "flags": {"breakable": 1}, "name": "Sand Veil", "rating": 1.5, "num": 8, "id": "sandveil"}
+{"onTryHitPriority": 1, "flags": {"breakable": 1}, "name": "Sap Sipper", "rating": 3, "num": 157, "id": "sapsipper"}
+{"onModifyMovePriority": -5, "flags": {}, "name": "Scrappy", "rating": 3, "num": 113, "id": "scrappy"}
+{"flags": {}, "name": "Screen Cleaner", "rating": 2, "num": 251, "id": "screencleaner"}
+{"flags": {}, "name": "Seed Sower", "rating": 2.5, "num": 269, "id": "seedsower"}
+{"flags": {}, "name": "Shadow Tag", "rating": 5, "num": 23, "id": "shadowtag"}
+{"onBasePowerPriority": 19, "flags": {}, "name": "Sharpness", "rating": 3.5, "num": 292, "id": "sharpness"}
+{"onResidualOrder": 5, "onResidualSubOrder": 3, "flags": {}, "name": "Shed Skin", "rating": 3, "num": 61, "id": "shedskin"}
+{"onBasePowerPriority": 21, "flags": {}, "name": "Sheer Force", "rating": 3.5, "num": 125, "id": "sheerforce"}
+{"onCriticalHit": false, "flags": {"breakable": 1}, "name": "Shell Armor", "rating": 1, "num": 75, "id": "shellarmor"}
+{"flags": {"breakable": 1}, "name": "Shield Dust", "rating": 2, "num": 19, "id": "shielddust"}
+{"flags": {}, "name": "Skill Link", "rating": 3, "num": 92, "id": "skilllink"}
+{"onResidualOrder": 28, "onResidualSubOrder": 2, "onModifyAtkPriority": 5, "flags": {}, "name": "Slow Start", "rating": -1, "num": 112, "id": "slowstart"}
+{"flags": {}, "name": "Slush Rush", "rating": 3, "num": 202, "id": "slushrush"}
+{"flags": {}, "name": "Sniper", "rating": 2, "num": 97, "id": "sniper"}
+{"onModifyAccuracyPriority": -1, "flags": {"breakable": 1}, "name": "Snow Cloak", "rating": 1.5, "num": 81, "id": "snowcloak"}
+{"flags": {}, "name": "Snow Warning", "rating": 4, "num": 117, "id": "snowwarning"}
+{"onModifySpAPriority": 5, "flags": {}, "name": "Solar Power", "rating": 2, "num": 94, "id": "solarpower"}
+{"flags": {"breakable": 1}, "name": "Solid Rock", "rating": 3, "num": 116, "id": "solidrock"}
+{"flags": {"breakable": 1}, "name": "Soundproof", "rating": 2, "num": 43, "id": "soundproof"}
+{"onResidualOrder": 28, "onResidualSubOrder": 2, "flags": {}, "name": "Speed Boost", "rating": 4.5, "num": 3, "id": "speedboost"}
+{"isNonstandard": "Future", "flags": {}, "name": "Special Order", "rating": 4, "num": 320, "id": "specialorder"}
+{"isNonstandard": null, "flags": {}, "name": "Spicy Spray", "rating": 3, "num": 318, "id": "spicyspray"}
+{"onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Stakeout", "rating": 4.5, "num": 198, "id": "stakeout"}
+{"onFractionalPriority": -0.1, "flags": {}, "name": "Stall", "rating": -1, "num": 100, "id": "stall"}
+{"onModifyMovePriority": 1, "flags": {}, "name": "Stalwart", "rating": 0, "num": 242, "id": "stalwart"}
+{"flags": {}, "name": "Stamina", "rating": 4, "num": 192, "id": "stamina"}
+{"onModifyMovePriority": 1, "flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1, "failskillswap": 1, "cantsuppress": 1}, "name": "Stance Change", "rating": 4, "num": 176, "id": "stancechange"}
+{"flags": {}, "name": "Static", "rating": 2, "num": 9, "id": "static"}
+{"flags": {}, "name": "Steadfast", "rating": 1, "num": 80, "id": "steadfast"}
+{"onAllyBasePowerPriority": 22, "flags": {}, "name": "Steely Spirit", "rating": 3.5, "num": 252, "id": "steelyspirit"}
+{"onModifyMovePriority": -1, "flags": {}, "name": "Stench", "rating": 0.5, "num": 1, "id": "stench"}
+{"flags": {"breakable": 1}, "name": "Sticky Hold", "rating": 1.5, "num": 60, "id": "stickyhold"}
+{"flags": {"breakable": 1}, "name": "Storm Drain", "rating": 3, "num": 114, "id": "stormdrain"}
+{"onBasePowerPriority": 19, "flags": {}, "name": "Strong Jaw", "rating": 3.5, "num": 173, "id": "strongjaw"}
+{"onDamagePriority": -30, "flags": {"breakable": 1}, "name": "Sturdy", "rating": 3, "num": 5, "id": "sturdy"}
+{"onDragOutPriority": 1, "flags": {"breakable": 1}, "name": "Suction Cups", "rating": 1, "num": 21, "id": "suctioncups"}
+{"flags": {}, "name": "Super Luck", "rating": 1.5, "num": 105, "id": "superluck"}
+{"flags": {}, "name": "Supersweet Syrup", "rating": 1.5, "num": 306, "id": "supersweetsyrup"}
+{"onBasePowerPriority": 21, "flags": {}, "name": "Supreme Overlord", "rating": 4, "num": 293, "id": "supremeoverlord"}
+{"flags": {}, "name": "Surge Surfer", "rating": 3, "num": 207, "id": "surgesurfer"}
+{"onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Swarm", "rating": 2, "num": 68, "id": "swarm"}
+{"flags": {"breakable": 1}, "name": "Sweet Veil", "rating": 2, "num": 175, "id": "sweetveil"}
+{"flags": {}, "name": "Swift Swim", "rating": 3, "num": 33, "id": "swiftswim"}
+{"flags": {}, "name": "Symbiosis", "rating": 0, "num": 180, "id": "symbiosis"}
+{"flags": {}, "name": "Synchronize", "rating": 2, "num": 28, "id": "synchronize"}
+{"onModifyAccuracyPriority": -1, "flags": {"breakable": 1}, "name": "Tangled Feet", "rating": 1, "num": 77, "id": "tangledfeet"}
+{"onBasePowerPriority": 30, "flags": {}, "name": "Technician", "rating": 3.5, "num": 101, "id": "technician"}
+{"flags": {"breakable": 1}, "name": "Telepathy", "rating": 0, "num": 140, "id": "telepathy"}
+{"flags": {"breakable": 1}, "name": "Thermal Exchange", "rating": 2.5, "num": 270, "id": "thermalexchange"}
+{"onSourceModifyAtkPriority": 6, "onSourceModifySpAPriority": 5, "flags": {"breakable": 1}, "name": "Thick Fat", "rating": 3.5, "num": 47, "id": "thickfat"}
+{"onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Torrent", "rating": 2, "num": 67, "id": "torrent"}
+{"onBasePowerPriority": 21, "flags": {}, "name": "Tough Claws", "rating": 3.5, "num": 181, "id": "toughclaws"}
+{"onBasePowerPriority": 19, "flags": {}, "name": "Toxic Boost", "rating": 3, "num": 137, "id": "toxicboost"}
+{"flags": {}, "name": "Toxic Debris", "rating": 3.5, "num": 295, "id": "toxicdebris"}
+{"flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1}, "name": "Trace", "rating": 2.5, "num": 36, "id": "trace"}
+{"onModifyAtkPriority": 5, "onModifySpAPriority": 5, "flags": {}, "name": "Transistor", "rating": 3.5, "num": 262, "id": "transistor"}
+{"flags": {"breakable": 1}, "name": "Unaware", "rating": 4, "num": 109, "id": "unaware"}
+{"flags": {}, "name": "Unburden", "rating": 3.5, "num": 84, "id": "unburden"}
+{"onSwitchInPriority": 1, "flags": {}, "name": "Unnerve", "rating": 1, "num": 127, "id": "unnerve"}
+{"flags": {}, "name": "Unseen Fist", "rating": 2, "num": 260, "onModifyMove": null, "id": "unseenfist"}
+{"flags": {"breakable": 1}, "name": "Vital Spirit", "rating": 1.5, "num": 72, "id": "vitalspirit"}
+{"flags": {"breakable": 1}, "name": "Volt Absorb", "rating": 3.5, "num": 10, "id": "voltabsorb"}
+{"flags": {}, "name": "Wandering Spirit", "rating": 2.5, "num": 254, "id": "wanderingspirit"}
+{"flags": {"breakable": 1}, "name": "Water Absorb", "rating": 3.5, "num": 11, "id": "waterabsorb"}
+{"onSourceModifyAtkPriority": 5, "onSourceModifySpAPriority": 5, "flags": {"breakable": 1}, "name": "Water Bubble", "rating": 4.5, "num": 199, "id": "waterbubble"}
+{"flags": {}, "name": "Water Compaction", "rating": 1.5, "num": 195, "id": "watercompaction"}
+{"flags": {"breakable": 1}, "name": "Water Veil", "rating": 2, "num": 41, "id": "waterveil"}
+{"flags": {}, "name": "Weak Armor", "rating": 1, "num": 133, "id": "weakarmor"}
+{"flags": {"breakable": 1}, "name": "White Smoke", "rating": 2, "num": 73, "id": "whitesmoke"}
+{"flags": {"failroleplay": 1, "noreceiver": 1, "noentrain": 1, "notrace": 1, "failskillswap": 1, "cantsuppress": 1, "notransform": 1}, "name": "Zero to Hero", "rating": 5, "num": 278, "id": "zerotohero"}

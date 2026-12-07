@@ -37,7 +37,7 @@ gh attestation verify CoachPorygonVGC-windows.zip --repo esquedev/coach-porygon-
 - **Localhost CSRF Protection:** State-changing `POST` endpoints reject cross-site `Sec-Fetch-Site: cross-site`, untrusted `Origin`, and untrusted `Referer` headers (`403 Forbidden`).
 - **Path Traversal & XSS Controls:** Static asset serving uses strict `Path.is_relative_to()` containment (rejecting null bytes, backslashes, and symlink escapes). Embedded Showdown replay logs apply case-insensitive `</script` and HTML comment escaping, and all responses emit `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`.
 - **Memory DoS Cap:** JSON POST request bodies are hard-capped at `10 MiB` (`413 Payload Too Large`).
-- **Launcher Binary-Planting & System-Python Isolation:** `start_replay_coach.bat` sets `NoDefaultCurrentDirectoryInExePath=1`, resolves `nvidia-smi` only from system paths / `PATH` (never the current folder), and both launchers enforce `PIP_REQUIRE_VIRTUALENV=1`, validate `--host`/`--port` (`.sh`), and never touch system-wide Python packages.
+- **Launcher Binary-Planting & System-Python Isolation:** `start_replay_coach.bat` sets `NoDefaultCurrentDirectoryInExePath=1`, resolves `nvidia-smi` only from system paths / `PATH` (never the current folder), and both launchers (`.sh` and `.bat`) enforce `PIP_REQUIRE_VIRTUALENV=1`, validate `--host`/`--port`, and never touch system-wide Python packages.
 - **Zero-SQLi Persistence:** All user-facing DuckDB queries in `apps/replay_coach/ots_db.py` use strictly bound `?` parameters.
 
 ---

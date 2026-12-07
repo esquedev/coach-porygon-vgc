@@ -43,7 +43,6 @@ scripts/patch_*.py
 tempCodeRunnerFile.py
 reports/*
 !reports/.gitkeep
-!reports/agent_audits/
 logs/
 *.roofline.txt
 
@@ -73,11 +72,15 @@ Desktop.ini
 /data/teams/*
 !/data/teams/char_y_v4.txt
 /src/data/
-src/engine/data/showdown/raw_ts/
-src/engine/data/showdown/*.ts
+*.duckdb
+*.duckdb.wal
+*.duckdb.bak
+data/backups/
+data/exports/
+data/imports/
+data/telemetry/
 reports/*.pdf
 reports/*.html
-!reports/agent_audits/
 
 # 7. Explicitly Tracked Agent Customizations, Public Data & Schema Examples
 !.agents/
@@ -86,13 +89,19 @@ reports/*.html
 !data/*.example.csv
 !data/*.example.json
 !data/*.example.jsonl
-!data/pokedex_cache.json
-!data/compendium/Champions_Mechanics_Compendium.md
-!data/compendium/M-C Calcs & Sets.md
-!data/compendium/README.md
+!src/engine/data/showdown/reg_mc/
+!src/engine/data/showdown/reg_mc/**
+!src/engine/data/showdown/reg_md/
+!src/engine/data/showdown/reg_md/**
+!src/engine/data/munchstats/reg_mc/
+!src/engine/data/munchstats/reg_mc/raw/archive/
+!src/engine/data/munchstats/reg_mc/raw/archive/**
+!src/engine/data/munchstats/reg_md/
+!src/engine/data/munchstats/reg_md/raw/archive/
+!src/engine/data/munchstats/reg_md/raw/archive/**
 
-!tests/data/
-!tests/data/**
-!reports/reg_md_meta_scout.html
-!src/engine/data/munchstats/raw/archive/
-!src/engine/data/munchstats/raw/archive/**
+# Keep raw downloaded upstream TypeScript sources out of git even inside tracked reg_mc/reg_md folders
+src/engine/data/showdown/raw_ts/
+src/engine/data/showdown/*/raw_ts/
+src/engine/data/showdown/*.ts
+src/engine/data/showdown/*/*.ts

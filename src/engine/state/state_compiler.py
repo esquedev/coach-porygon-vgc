@@ -39,7 +39,7 @@ from .models import (
     TurnState,
 )
 
-CHOICE_ITEMS: Set[str] = {"Choice Scarf"}
+CHOICE_ITEMS: Set[str] = {"Choice Scarf", "Choice Band", "Choice Specs"}
 
 
 def compute_level_50_stats_from_base(
@@ -79,9 +79,29 @@ class TurnStateCompiler:
         repo: Optional[TournamentUsageRepository] = None,
         registry: Optional[VGCDataRegistry] = None,
     ) -> None:
-        self.repo: TournamentUsageRepository = repo or get_tournament_repository()
-        self.registry: VGCDataRegistry = registry or self.repo.registry
-        self._species_tournament_weights: Dict[str, float] = self._load_species_weights()
+        self._pinned_repo: Optional[TournamentUsageRepository] = repo
+        self._pinned_registry: Optional[VGCDataRegistry] = registry
+        self._weights_by_reg: Dict[str, Dict[str, float]] = {}
+
+    @property
+    def repo(self) -> TournamentUsageRepository:
+        """Return pinned or dynamically active-regulation `TournamentUsageRepository`."""
+        return self._pinned_repo or get_tournament_repository()
+
+    @property
+    def registry(self) -> VGCDataRegistry:
+        """Return pinned or dynamically active-regulation `VGCDataRegistry`."""
+        return self._pinned_registry or self.repo.registry
+
+    @property
+    def _species_tournament_weights(self) -> Dict[str, float]:
+        """Return lazy-cached species placement weights for the active regulation."""
+        reg_key = str(getattr(self.registry, "regulation", "reg_mc"))
+        cached = self._weights_by_reg.get(reg_key)
+        if cached is None:
+            cached = self._load_species_weights()
+            self._weights_by_reg[reg_key] = cached
+        return cached
 
     def _load_species_weights(self) -> Dict[str, float]:
         """Query total regional placement weights per species from in-memory DuckDB."""
@@ -592,11 +612,11 @@ class TurnStateCompiler:
             )
 
         raw_acc = info.get("accuracy")
-        if raw_acc is True or raw_acc is None:
+        if raw_acc is True or raw_acc is None or (isinstance(raw_acc, str) and raw_acc.strip().lower() == "true"):
             accuracy = 101  # Never-miss sentinel
         else:
             try:
-                accuracy = int(raw_acc)
+                accuracy = int(float(raw_acc))
             except (TypeError, ValueError):
                 accuracy = 100
 

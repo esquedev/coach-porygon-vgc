@@ -15,6 +15,7 @@ import html
 import json
 from typing import Any, Dict
 
+from engine.db_registry import get_active_regulation
 from engine.prep_tools.damage_matrix_builder import (
     DamageMatrixPayload,
     build_damage_matrix_payload,
@@ -22,6 +23,10 @@ from engine.prep_tools.damage_matrix_builder import (
 from engine.prep_tools.speed_tiers_builder import (
     SpeedTiersPayload,
     build_speed_tiers_payload,
+)
+from engine.prep_tools.team_analyzer_builder import (
+    TeamAnalyzerPayload,
+    build_team_analyzer_payload,
 )
 
 
@@ -35,14 +40,20 @@ def _safe_json_for_script(obj: Any) -> str:
     )
 
 
+def _active_reg_label() -> str:
+    """Return display badge string (`Reg M-D` or `Reg M-C`) for the active regulation."""
+    return "Reg M-D" if get_active_regulation() == "reg_md" else "Reg M-C"
+
+
 def _speed_tiers_i18n(lang: str) -> Dict[str, str]:
     """Return bilingual ES/EN UI copy for the portable Speed Tiers HTML."""
     is_es = (lang or "en").lower().startswith("es")
+    reg_lbl = _active_reg_label()
     if is_es:
         return {
             "html_lang": "es",
-            "title_prefix": "Velocidades Reg M-C",
-            "badge": "Reg M-C • Base64 Offline",
+            "title_prefix": f"Velocidades {reg_lbl}",
+            "badge": f"{reg_lbl} • Base64 Offline",
             "subtitle_pre": "Top Meta (",
             "subtitle_mid": " equipos DuckDB) vs. tus 6 sets bloqueados (31 IVs exactos). Toca una tarjeta para enfocar • Toca cualquier fila para ver los 6 deltas.",
             "sec_team": "★ Tus 6 Sets Bloqueados (Toca para Enfocar · Base/Mega interactivo)",
@@ -78,8 +89,8 @@ def _speed_tiers_i18n(lang: str) -> Dict[str, str]:
         }
     return {
         "html_lang": "en",
-        "title_prefix": "Reg M-C Speed Tiers",
-        "badge": "Reg M-C • Offline Base64",
+        "title_prefix": f"{reg_lbl} Speed Tiers",
+        "badge": f"{reg_lbl} • Offline Base64",
         "subtitle_pre": "Top Meta (",
         "subtitle_mid": " DuckDB regional teams) vs. your 6 locked spreads (31 IVs exact). Tap any card to spotlight • Tap any meta row for 6-way speed deltas.",
         "sec_team": "★ Your 6 Locked Sets (Tap to Spotlight · Interactive Base/Mega)",
@@ -118,11 +129,12 @@ def _speed_tiers_i18n(lang: str) -> Dict[str, str]:
 def _damage_matrix_i18n(lang: str) -> Dict[str, str]:
     """Return bilingual ES/EN UI copy for the portable Damage & KO Matrix HTML."""
     is_es = (lang or "en").lower().startswith("es")
+    reg_lbl = _active_reg_label()
     if is_es:
         return {
             "html_lang": "es",
-            "title_prefix": "Matriz de Daño y KO Reg M-C",
-            "badge": "Reg M-C • Smogon Exacto Base64",
+            "title_prefix": f"Matriz de Daño y KO {reg_lbl}",
+            "badge": f"{reg_lbl} • Smogon Exacto Base64",
             "subtitle_pre": "Toca cualquier movimiento de tu equipo para evaluar 16 rolls exactos de Smogon Champions contra el Top Meta (",
             "subtitle_post": " equipos DuckDB). Los modificadores se mantienen al cambiar de movimiento • Toca cualquier rival para ver los 7 spreads legales 66-SP.",
             "sec_atk": "★ 1. Selecciona tu Movimiento (Toca Base/Mega en portadores de Megapiedra)",
@@ -174,8 +186,8 @@ def _damage_matrix_i18n(lang: str) -> Dict[str, str]:
         }
     return {
         "html_lang": "en",
-        "title_prefix": "Reg M-C Damage & KO Matrix",
-        "badge": "Reg M-C • Exact Smogon Base64",
+        "title_prefix": f"{reg_lbl} Damage & KO Matrix",
+        "badge": f"{reg_lbl} • Exact Smogon Base64",
         "subtitle_pre": "Tap any move on your 6 Pokémon to evaluate exact Smogon Champions 16-roll tables against the Top Meta (",
         "subtitle_post": " DuckDB teams). Modifiers stay locked across move clicks • Tap any defender for all 7 legal 66-SP bulk spreads.",
         "sec_atk": "★ 1. Select Your Move (Tap Base/Mega pill on Mega Stone holders)",
@@ -1488,6 +1500,7 @@ function getAdjustedRolls(move, stage, defender, defIdx, profKey, opts) {{
   const applyBurn = Boolean(opts.isBurn && isPhys && form.ability !== 'Guts' && !move.isFacade);
   const applyScreens = Boolean(state.screens && !isCrit && form.ability !== 'Infiltrator' && !move.breaksScreens);
   const applyMultiscale = Boolean(opts.atFullHp && (defender.ability === 'Multiscale' || defender.ability === 'Shadow Shield'));
+  const applyAssaultVest = Boolean(state.simItems && !move.targetsDef && defender.defaultItem === 'Assault Vest');
   const berryUsed = Boolean(
     opts.canUseResistBerry &&
     defender.resistBerry &&
@@ -1498,7 +1511,7 @@ function getAdjustedRolls(move, stage, defender, defIdx, profKey, opts) {{
   // Fast path: when all binary tactical toggles are neutral, return the exact Smogon rolls untouched!
   if (
     effAtkStage === 0 && effDefStage === 0 && !applyHelpingHand && !applyCrit &&
-    !applyBurn && !applyScreens && !applyMultiscale && !berryUsed
+    !applyBurn && !applyScreens && !applyMultiscale && !applyAssaultVest && !berryUsed
   ) {{
     return {{ rolls: baseRolls, eff, mType, reason: null, seedActive, berryUsed: false }};
   }}
@@ -1514,6 +1527,7 @@ function getAdjustedRolls(move, stage, defender, defIdx, profKey, opts) {{
     if (applyBurn) d = pokeRound(d, 2048);
     if (applyScreens) d = pokeRound(d, 2732);
     if (applyMultiscale) d = pokeRound(d, 2048);
+    if (applyAssaultVest) d = pokeRound(d, 2731);
     if (berryUsed) d = pokeRound(d, 2048);
     rolls[i] = Math.max(1, d);
   }}
@@ -1733,6 +1747,7 @@ function openDefenderModal(rankIdx) {{
     const koCls = ev.tier === 'ohko' ? 'color:#86efac;font-weight:900;' : (ev.tier === 'roll' ? 'color:#fde68a;font-weight:800;' : 'color:var(--muted);');
     const koStr = ev.eff === 0 ? `0× (${{escapeHtml(ev.reason)}})` : `${{ev.ohkoCount}}/${{ev.totalCombos}} (${{ev.ohkoPct.toFixed(1)}}%)`;
     const itemNotes = [];
+    if (state.simItems && !mainMove.targetsDef && def.defaultItem === 'Assault Vest') itemNotes.push('Assault Vest');
     if (ev.seedActive && def.terrainSeed) itemNotes.push(def.terrainSeed);
     if (ev.sitrusProcs > 0) itemNotes.push(`Sitrus ${{ev.sitrusProcs}}/16`);
     if (ev.sashProcs > 0) itemNotes.push('Sash');
@@ -1954,7 +1969,7 @@ render();
 
 def build_speed_tiers_html(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 50,
     lang: str = "en",
 ) -> tuple[str, SpeedTiersPayload]:
@@ -1969,7 +1984,7 @@ def build_speed_tiers_html(
 
 def build_damage_matrix_html(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 50,
     lang: str = "en",
 ) -> tuple[str, DamageMatrixPayload]:
@@ -1980,3 +1995,264 @@ def build_damage_matrix_html(
         top_n=top_n,
     )
     return render_damage_matrix_html(payload, lang=lang), payload
+
+
+def render_team_analyzer_html(
+    payload: TeamAnalyzerPayload,
+    lang: str = "en",
+) -> str:
+    """Render a self-contained zero-CDN offline Base64 HTML Team Analyzer report."""
+    is_es = (lang or "en").lower().startswith("es")
+    reg_label = "Reg M-D" if str(payload.regulation).lower() == "reg_md" else "Reg M-C"
+    team_esc = html.escape(payload.team_name)
+    data_json = _safe_json_for_script(payload.to_dict())
+    sprites_json = _safe_json_for_script(payload.sprites)
+    tr = {
+        "html_lang": "es" if is_es else "en",
+        "title": f"{'Analizador de Equipo' if is_es else 'Team Analyzer'} — {payload.team_name}",
+        "badge": f"{reg_label} • Base64 Offline",
+        "sub": (
+            f"Auditoría completa Lv.50 (66 SP / 31 IVs): matriz defensiva de 18 tipos con habilidades, cobertura ofensiva STAB y amenazas Top {payload.top_n}."
+            if is_es
+            else f"Full Lv.50 Champions audit (66 SP / 31 IVs): ability-aware 18-type defensive matrix, STAB offensive coverage & Top {payload.top_n} meta threats."
+        ),
+        "mega_lbl": "⚡ Vista Mega Activa" if is_es else "⚡ Mega Forms Active",
+        "sec_roster": "1. Stats Lv.50 y Roles del Equipo" if is_es else "1. Lv.50 Champions Stats & Team Roles",
+        "sec_def": "2. Matriz Defensiva de 18 Tipos (Con Habilidades)" if is_es else "2. Ability-Aware 18-Type Defensive Matrix",
+        "sec_off": "3. Cobertura Ofensiva STAB y Movimientos" if is_es else "3. Offensive STAB & Move Coverage Matrix",
+        "sec_threats": f"4. Radar de Amenazas Meta (Top {payload.top_n} DuckDB)" if is_es else f"4. Top {payload.top_n} Meta Threat Radar (DuckDB)",
+        "wk": "Déb." if is_es else "Weak",
+        "rs": "Res/Inm" if is_es else "Res/Imm",
+        "bal": "Bal." if is_es else "Net",
+        "footer": "Coach Porygon VGC · Fan-Made Offline HTML · Agradecimiento especial a Pokémmunity y PokéMex · Activos Pokémon © Nintendo / Creatures / GAME FREAK / TPCi",
+    }
+
+    return f"""<!DOCTYPE html>
+<html lang="{tr['html_lang']}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{html.escape(tr['title'])}</title>
+<style>
+  :root {{
+    --bg: #070b14; --panel: #0e1628; --panel-2: #131e36; --border: #203154;
+    --text: #f1f5f9; --muted: #94a3b8; --cyan: #22d3ee; --green: #4ade80;
+    --amber: #facc15; --red: #f43f5e; --violet: #a78bfa;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px; line-height: 1.45;
+  }}
+  .wrap {{ max-width: 1220px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }}
+  .head {{
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+  }}
+  .head h1 {{ margin: 0; font-size: 18px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .pill {{
+    font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px;
+    background: rgba(34,211,238,0.14); border: 1px solid rgba(34,211,238,0.45); color: var(--cyan);
+  }}
+  .sub {{ margin: 4px 0 0; color: var(--muted); font-size: 12px; }}
+  .btn {{
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 12px; font-weight: 700; cursor: pointer; font-size: 12px;
+  }}
+  .btn.active {{ border-color: var(--cyan); color: var(--cyan); background: rgba(34,211,238,0.12); }}
+  .card {{ background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }}
+  .sec-title {{ font-size: 14px; font-weight: 800; margin: 0 0 10px; color: #e2e8f0; }}
+  .roles-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }}
+  .role-chip {{
+    font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--muted);
+  }}
+  .role-chip.on {{ border-color: rgba(74,222,128,0.45); color: #86efac; background: rgba(34,197,94,0.12); }}
+  .role-chip.warn {{ border-color: rgba(244,63,94,0.5); color: #fda4af; background: rgba(244,63,94,0.12); }}
+  .mon-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 10px; }}
+  .mon-box {{ background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }}
+  .mon-head {{ display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }}
+  .mon-head img {{ width: 46px; height: 46px; object-fit: contain; }}
+  .stat-row {{ display: grid; grid-template-columns: 34px 36px 1fr; align-items: center; gap: 6px; font-size: 11px; margin: 2px 0; }}
+  .stat-track {{ height: 7px; border-radius: 999px; background: rgba(148,163,184,0.15); overflow: hidden; }}
+  .stat-fill {{ height: 100%; border-radius: 999px; }}
+  .grid-2 {{ display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; }}
+  @media (max-width: 980px) {{ .grid-2 {{ grid-template-columns: 1fr; }} }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 11.5px; }}
+  th, td {{ padding: 5px 6px; border-bottom: 1px solid rgba(32,49,84,0.65); text-align: left; }}
+  th {{ color: var(--muted); font-size: 10.5px; text-transform: uppercase; }}
+  td.num, th.num {{ text-align: center; font-variant-numeric: tabular-nums; }}
+  .m-pill {{ display: inline-block; min-width: 30px; text-align: center; padding: 1px 5px; border-radius: 5px; font-weight: 700; font-size: 10.5px; }}
+  .m0 {{ background: rgba(34,211,238,0.18); color: #67e8f9; }}
+  .m025, .m05 {{ background: rgba(34,197,94,0.18); color: #86efac; }}
+  .m1 {{ color: #64748b; }}
+  .m2 {{ background: rgba(250,204,21,0.18); color: #fde047; }}
+  .m4 {{ background: rgba(244,63,94,0.22); color: #fda4af; }}
+  .sev-critical {{ color: #fda4af; font-weight: 800; }}
+  .sev-warn {{ color: #fde047; font-weight: 700; }}
+  .sev-strong {{ color: #86efac; font-weight: 700; }}
+  .off-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }}
+  .off-cell {{ background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }}
+  .off-cell.gap {{ border-color: rgba(244,63,94,0.55); background: rgba(244,63,94,0.08); }}
+  footer {{ text-align: center; color: var(--muted); font-size: 11px; padding: 8px 0 4px; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1>🧬 {team_esc} <span class="pill">{html.escape(tr['badge'])}</span></h1>
+      <p class="sub">{html.escape(tr['sub'])}</p>
+    </div>
+    <button class="btn active" id="btnToggleMega" type="button">{html.escape(tr['mega_lbl'])}</button>
+  </header>
+
+  <section class="card">
+    <h2 class="sec-title">{html.escape(tr['sec_roster'])}</h2>
+    <div class="roles-row" id="rolesStrip"></div>
+    <div class="mon-grid" id="monGrid"></div>
+  </section>
+
+  <div class="grid-2">
+    <section class="card">
+      <h2 class="sec-title">{html.escape(tr['sec_def'])}</h2>
+      <div style="overflow-x:auto"><table id="defTable"></table></div>
+    </section>
+    <section class="card">
+      <h2 class="sec-title">{html.escape(tr['sec_off'])}</h2>
+      <div class="off-grid" id="offGrid"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2 class="sec-title">{html.escape(tr['sec_threats'])}</h2>
+    <div style="overflow-x:auto"><table id="threatTable"></table></div>
+  </section>
+
+  <footer>{html.escape(tr['footer'])}</footer>
+</div>
+<script>
+const PAYLOAD = {data_json};
+const SPRITES = {sprites_json};
+let USE_MEGA = true;
+const STAT_ORDER = ["hp", "atk", "def", "spa", "spd", "spe"];
+const STAT_NAMES = {{ hp: "HP", atk: "Atk", def: "Def", spa: "SpA", spd: "SpD", spe: "Spe" }};
+
+function esc(s) {{
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}}
+
+function multClass(m) {{
+  if (m === 0) return "m0";
+  if (m <= 0.25) return "m025";
+  if (m < 1) return "m05";
+  if (m >= 4) return "m4";
+  if (m > 1) return "m2";
+  return "m1";
+}}
+
+function renderAll() {{
+  const rc = PAYLOAD.role_checklist || {{}};
+  const roleBadges = [
+    ["Fake Out", rc.fake_out],
+    ["Tailwind", rc.tailwind],
+    ["Trick Room", rc.trick_room],
+    ["Redirection", rc.redirection],
+    ["Wide Guard", rc.wide_guard],
+    ["Intimidate / Pivot", rc.intimidate_or_control],
+    ["Weather", rc.weather_control],
+    ["Terrain", rc.terrain_control],
+    ["Mega", rc.mega_evolution],
+  ];
+  document.getElementById("rolesStrip").innerHTML = roleBadges.map(([lbl, arr]) => {{
+    const list = arr || [];
+    const cls = list.length ? "on" : "";
+    return `<span class="role-chip ${{cls}}"><strong>${{esc(lbl)}}:</strong> ${{list.length ? esc(list.join(", ")) : "—"}}</span>`;
+  }}).join("") + `<span class="role-chip on">Protect: ${{rc.protect_count || 0}}/6</span>`;
+
+  document.getElementById("monGrid").innerHTML = (PAYLOAD.pokemon || []).map((mon) => {{
+    const form = USE_MEGA && mon.mega ? mon.mega : mon.base;
+    const spUrl = SPRITES[form.sprite_key] || SPRITES[mon.species] || "";
+    const bars = STAT_ORDER.map((k) => {{
+      const v = Number((form.stats_50 || {{}})[k] || 0);
+      const pct = Math.min(100, Math.round((v / 210) * 100));
+      const col = k === "spe" ? "#22d3ee" : k === "hp" ? "#4ade80" : "#60a5fa";
+      return `<div class="stat-row"><span>${{STAT_NAMES[k]}}</span><strong>${{v}}</strong><div class="stat-track"><div class="stat-fill" style="width:${{pct}}%;background:${{col}}"></div></div></div>`;
+    }}).join("");
+    return `<div class="mon-box">
+      <div class="mon-head">
+        ${{spUrl ? `<img src="${{spUrl}}" alt="${{esc(form.species)}}" />` : ""}}
+        <div>
+          <div style="font-weight:800;font-size:13.5px">${{esc(form.species)}} <span style="color:var(--muted);font-weight:500">· ${{esc(mon.item)}}</span></div>
+          <div style="font-size:11px;color:var(--cyan)">${{esc((form.types || []).join(" / "))}} · ${{esc(form.ability)}} · ${{esc(mon.nature)}}</div>
+          <div style="font-size:10.5px;color:var(--muted)">${{esc(mon.sp_line)}} (${{mon.sp_total}} SP)</div>
+        </div>
+      </div>
+      ${{bars}}
+    </div>`;
+  }}).join("");
+
+  const defRows = USE_MEGA && PAYLOAD.summary && PAYLOAD.summary.defensive_matrix_mega ? PAYLOAD.summary.defensive_matrix_mega : (PAYLOAD.defensive_matrix || []);
+  const monCols = (PAYLOAD.pokemon || []).map((m) => `<th class="num">${{esc(m.short_label.slice(0, 8))}}</th>`).join("");
+  document.getElementById("defTable").innerHTML = `
+    <thead><tr><th>Type</th>${{monCols}}<th class="num">{html.escape(tr['wk'])}</th><th class="num">{html.escape(tr['rs'])}</th><th class="num">{html.escape(tr['bal'])}</th></tr></thead>
+    <tbody>${{defRows.map((r) => `
+      <tr>
+        <td><strong>${{esc(r.type)}}</strong></td>
+        ${{(r.multipliers || []).map((m) => `<td class="num"><span class="m-pill ${{multClass(m)}}">${{m === 0 ? "0×" : m + "×"}}</span></td>`).join("")}}
+        <td class="num ${{r.severity === "critical" || r.severity === "warn" ? "sev-warn" : ""}}">${{r.weak_count}}</td>
+        <td class="num ${{r.severity === "strong" ? "sev-strong" : ""}}">${{r.resist_count + r.immune_count}}</td>
+        <td class="num ${{r.severity === "critical" ? "sev-critical" : r.severity === "strong" ? "sev-strong" : ""}}">${{r.net_balance >= 0 ? "+" : ""}}${{r.net_balance}}</td>
+      </tr>`).join("")}}</tbody>`;
+
+  document.getElementById("offGrid").innerHTML = (PAYLOAD.offensive_matrix || []).map((r) => `
+    <div class="off-cell ${{r.coverage_gap ? "gap" : ""}}">
+      <div style="display:flex;justify-content:space-between;font-weight:700">
+        <span>${{esc(r.type)}}</span>
+        <span style="color:${{r.coverage_gap ? "#fda4af" : "#86efac"}}">${{r.se_mon_count}} SE (${{r.stab_se_count}} STAB)</span>
+      </div>
+      <div style="font-size:10.5px;color:var(--muted);margin-top:2px">${{(r.examples || []).length ? esc(r.examples.join(", ")) : "Gap"}}</div>
+    </div>`).join("");
+
+  document.getElementById("threatTable").innerHTML = `
+    <thead><tr><th>#</th><th>Meta Threat</th><th>Usage</th><th class="num">Spe (32 SP)</th><th>Outspeeds</th><th>Hits Team SE</th><th>Your SE Counters</th></tr></thead>
+    <tbody>${{(PAYLOAD.meta_threats || []).map((t) => {{
+      const spUrl = SPRITES[t.sprite_key] || SPRITES[t.species] || "";
+      return `<tr>
+        <td>#${{t.rank}}</td>
+        <td><div style="display:flex;align-items:center;gap:6px">${{spUrl ? `<img src="${{spUrl}}" width="24" height="24" alt="${{esc(t.species)}}" />` : ""}}<strong>${{esc(t.species)}}</strong> <span style="color:var(--muted);font-size:10.5px">${{esc((t.types || []).join("/"))}}</span></div></td>
+        <td>${{t.usage_pct}}%</td>
+        <td class="num">${{t.ref_spe}}</td>
+        <td>${{t.outspeeds_count}}/6</td>
+        <td style="color:${{t.threatened_count >= 3 ? "#fda4af" : "#e2e8f0"}}">${{esc((t.threatened || []).join(", ") || "—")}}</td>
+        <td style="color:#86efac">${{esc((t.counters || []).join(", ") || "—")}}</td>
+      </tr>`;
+    }}).join("")}}</tbody>`;
+}}
+
+document.getElementById("btnToggleMega").onclick = () => {{
+  USE_MEGA = !USE_MEGA;
+  document.getElementById("btnToggleMega").classList.toggle("active", USE_MEGA);
+  renderAll();
+}};
+renderAll();
+</script>
+</body>
+</html>
+"""
+
+
+def build_team_analyzer_html(
+    paste_text: str,
+    team_name: str = "My Champions Team",
+    top_n: int = 20,
+    lang: str = "en",
+) -> tuple[str, TeamAnalyzerPayload]:
+    """Build and render the offline Base64 Team Analyzer HTML from a Showdown paste."""
+    payload = build_team_analyzer_payload(
+        paste_text=paste_text,
+        team_name=team_name,
+        top_n=top_n,
+    )
+    return render_team_analyzer_html(payload, lang=lang), payload

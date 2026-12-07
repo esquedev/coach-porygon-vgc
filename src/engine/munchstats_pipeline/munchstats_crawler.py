@@ -4,7 +4,7 @@
 
 Downloads tournament overview, standings/rosters, and usage payloads from MunchStats,
 writes normalized NDJSON (`.jsonl`) archives directly into
-`src/engine/data/munchstats/raw/archive/<tournament_slug>/`, and verifies the
+`src/engine/data/munchstats/<regulation>/raw/archive/<tournament_slug>/`, and verifies the
 ingested dataset immediately through the in-memory DuckDB `VGCDataRegistry`.
 
 Replaces the legacy SQLite (`munchstats.db`) ingestion pipeline completely.
@@ -24,14 +24,13 @@ import urllib.request
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ENGINE_DIR.parent
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
 
-from engine.db_registry import VGCDataRegistry
+from engine.db_registry import VGCDataRegistry, resolve_munchstats_archive_dir
+from engine.game_rules import SUPPORTED_REGULATIONS, normalize_regulation_id
 
 DATA_DIR = ENGINE_DIR / "data"
-MUNCHSTATS_DATA_DIR = DATA_DIR / "munchstats"
-RAW_ARCHIVE_DIR = MUNCHSTATS_DATA_DIR / "raw" / "archive"
+RAW_ARCHIVE_DIR = resolve_munchstats_archive_dir("reg_md")
+FROZEN_REG_MC_ARCHIVE_DIR = resolve_munchstats_archive_dir("reg_mc").resolve()
 MUNCHSTATS_BASE_URL = "https://www.munchstats.com"
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CoachPorygonVGC/2.0"
 
@@ -185,8 +184,21 @@ def archive_tournament_jsonl(
     standings: List[Dict[str, Any]],
     usage: Dict[str, Any],
     archive_root: Path = RAW_ARCHIVE_DIR,
+    allow_overwrite_frozen: bool = False,
 ) -> Tuple[str, Path]:
     """Write `overview.jsonl`, `standings.jsonl`, and `usage.jsonl` for DuckDB auto-globbing."""
+    resolved_root = Path(archive_root).resolve()
+    if (
+        not allow_overwrite_frozen
+        and (
+            resolved_root == FROZEN_REG_MC_ARCHIVE_DIR
+            or FROZEN_REG_MC_ARCHIVE_DIR in resolved_root.parents
+        )
+    ):
+        raise RuntimeError(
+            f"Refusing to write into frozen Regulation M-C archive ({resolved_root}). "
+            "Target regulation 'reg_md' or pass allow_overwrite_frozen=True explicitly."
+        )
     t_name = overview.get("tournament_name") or f"Tournament {tournament_id}"
     slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", t_name.lower().replace(" ", "_")).strip("_")
     if not slug:
@@ -205,13 +217,16 @@ def archive_tournament_jsonl(
 
 def ingest_tournament_to_duckdb_archive(
     tournament_id: str,
-    archive_root: Path = RAW_ARCHIVE_DIR,
+    archive_root: Optional[Path] = None,
+    regulation: str = "reg_md",
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Crawl a MunchStats tournament, save as `.jsonl`, and verify via in-memory DuckDB."""
+    reg_id = normalize_regulation_id(regulation, default="reg_md")
+    target_archive_root = archive_root or resolve_munchstats_archive_dir(reg_id)
     clean_id = extract_tournament_id(tournament_id)
     if verbose:
-        print(f"[*] Starting MunchStats NDJSON crawl for '{clean_id}'...")
+        print(f"[*] Starting MunchStats NDJSON crawl for '{clean_id}' ({reg_id})...")
 
     overview = crawl_tournament_overview(clean_id)
     standings = crawl_tournament_standings(clean_id, day_filter="all")
@@ -222,13 +237,13 @@ def ingest_tournament_to_duckdb_archive(
         overview=overview,
         standings=standings,
         usage=usage_all,
-        archive_root=archive_root,
+        archive_root=target_archive_root,
     )
     if verbose:
         print(f"  [+] Wrote normalized NDJSON archive: {target_dir}")
 
     # Mount in-memory DuckDB registry and verify the ingested rows
-    registry = VGCDataRegistry()
+    registry = VGCDataRegistry(regulation=reg_id)
     team_cnt_rows = registry.query(
         "SELECT COUNT(*) AS n FROM tournament_standings WHERE tournament_id = ?;",
         (slug,),
@@ -268,15 +283,24 @@ def main() -> None:
         required=True,
         help="MunchStats tournament URL or ID token",
     )
+    parser.add_argument(
+        "--regulation",
+        choices=SUPPORTED_REGULATIONS,
+        default="reg_md",
+        help="Target regulation archive directory (default: reg_md).",
+    )
     parser.add_argument("--quiet", "-q", action="store_true")
     args = parser.parse_args()
 
     result = ingest_tournament_to_duckdb_archive(
         tournament_id=args.tournament_id,
+        regulation=args.regulation,
         verbose=not args.quiet,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
+    if str(SRC_DIR) not in sys.path:
+        sys.path.insert(0, str(SRC_DIR))
     main()

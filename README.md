@@ -1,24 +1,23 @@
 # Coach Porygon VGC 🦆⚡
 
+[![Version: v0.8.0](https://img.shields.io/badge/Version-v0.8.0-0ea5e9.svg)](pyproject.toml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch CUDA & CPU](https://img.shields.io/badge/PyTorch-CUDA_%7C_CPU-ee4c2c.svg)](https://pytorch.org/)
 [![DuckDB](https://img.shields.io/badge/DuckDB-38k_Slots_(9_Events)-FFF000.svg)](https://duckdb.org/)
-[![Format: Reg M-C](https://img.shields.io/badge/Format-Regulation_M--C_(Champions)-7c3aed.svg)](https://www.pokemon.com/)
+[![Format: Reg M-C & M-D](https://img.shields.io/badge/Format-Champions_Reg_M--C_%26_M--D-7c3aed.svg)](https://www.pokemon.com/)
 [![Tests](https://img.shields.io/badge/Pytest-100%25_Passing-brightgreen.svg)](tests/)
 
-**An open-source GPU/CPU Tensor State Machine, 90×90 Team-Preview Lead Lab & Game-Theoretic Replay Coach for Competitive Pokémon VGC 4v4 Doubles (Regulation M-C / Pokémon Champions).**
+**An open-source GPU/CPU Tensor State Machine, Guided 5-Stage VGC Training Suite, 90×90 Team-Preview Lead Lab & Game-Theoretic Replay Coach for Competitive Pokémon VGC 4v4 Doubles (Pokémon Champions — Regulation M-C & Regulation M-D).**
 
-Coach Porygon VGC boots into a unified **7-Card Cyber-Tactical Command Hub** featuring:
-1. **⚡ Dynamic Speed Tiers (Offline Base64 HTML)** — Lv.50 31-IV speed tables against Top 50 DuckDB (`9` official events incl. LAIC 2027) with Tailwind, Icy Wind, Choice Scarf, Unburden, Weather, and Mega speed shifts.
-2. **💥 Damage & KO Matrix (Offline Base64 HTML)** — Exact 16-roll `SmogonChampionsCalc` OHKO/2HKO matrices across 5 Weathers × 5 Terrains & Screens.
-3. **🧠 Bo3 Replay Coach (Tactical HUD + Live LQRE $\beta$ + Hybrid GPU+CPU Scheduler)** — Synchronized official Showdown player + zero-scroll Tactical HUD (sprite-visualized *Played vs. #1* cards, 8-Pillar diverging tug-of-war equity bars, live adjustable Logit QRE $\beta \in [0.5, 20.0]$ slider with skill presets & formula card, strict VGC vs. Scientific language separation), Showdown opponent anonymization (`Showdown Opponent (Elo N)`), true wire Game # preservation, and a **Zero-GIL Hybrid GPU + Multi-Core CPU Turn Scheduler** with post-join ordered hardware-tagged logs.
-4. **🎯 Factored 90×90 Turn-1 Lead & Bring Lab (+ Own × Opp Playbook Matrix & DuckDB Vault)** — Pit any two 6-Pokémon teams (Full 66-SP or EV-less OTS + 1–3 Bo3 scouting logs) and simulate Turn 1 across all 15×15 leads × 6×6 benches (`8,100` modes) via **Dual-End Hybrid GPU + Multi-Core CPU Work-Stealing**, persistent DuckDB Matchup Vault caching, interactive **Own-Lead × Opp-Lead Turn-1 Playbook Matrix**, live adjustable LQRE $\beta$, `15×15` heatmap, `6×6` Back-2 drilldown, and 1-click/batch unpruned Turn-1 Audit (`K=128`).
-5. **📊 Bo3 Session & Tournament Analytics** — Local team-folder CSV telemetry (`data/telemetry/`) tracking Win Rate, accuracy curve, phase errors, and lead-pair effectiveness.
-6. **🔮 Regulation M-D Meta Scout & Prep Dossier (Offline Base64 HTML)** — 8-Tab tournament prep dossier (`5.35 MB`, `244` embedded Base64 sprites) featuring ** Coach Porygon's Signature 66-SP Reg M-D Team ("Iron-Volt Crown")**, `Regieleki` & `Regidrago`, 26 exact 16-roll Champions damage benchmarks, Top-20 DuckDB M-C → M-D Shift Matrix, 39-mon Interactive Speed Tiers, 5 Counterplay Playbooks, Interactive 6-Mon Readiness Checker, 31-mon Tier List (**Confirmed M-D** vs. **Rumored Wave**), and 6 LAIC 2027 → M-D Blueprints.
-7. **🗄️ Own vs. Rival Team Database (DuckDB)** — Dedicated searchable roster vault separating **🏠 Own Teams** vs. **🛡 Rival Teams** with automatic archetype classification (`Sun / Weather`, `Rain`, `Sand`, `Trick Room`, `Tailwind Offense`, `Balance`), Regulation filters (`Reg M-C` / `Reg M-D`), and opponent Elo badges.
+Coach Porygon VGC v0.8.0 boots into a **Guided 5-Stage VGC Training Hub** anchored by a persistent **Global Active Team** switcher and **4-Mode Localization (`EN/ES × VGC/Scientific`)**:
+1. **Stage 1 — 🗄️ Build & Audit (`Team Database` + `🧩 Team Analyzer`)** — Store **🏠 Own Teams** and **🛡 Rival Teams** in DuckDB (`Reg M-C` / `Reg M-D`), then audit any 6-Pokémon 66-SP team across 18-type defensive coverage, speed brackets, role checklist (`Fake Out`, `Tailwind`, `Trick Room`, `Redirection`, `Priority`, `Spread`), and Top-30 DuckDB meta threats.
+2. **Stage 2 — ⚡ Dynamic Speed Tiers & 💥 Damage / KO Matrix (Offline Base64 HTML)** — Lv.50 31-IV speed tables against Top 50 DuckDB usage and exact 16-roll `SmogonChampionsCalc` OHKO/2HKO matrices across 5 Weathers × 5 Terrains & Screens — downloadable as single-file mobile HTMLs.
+3. **Stage 3 — 🎯 Factored 90×90 Turn-1 Lead & Bring Lab (+ DuckDB Matchup Vault)** — Pit any two 6-Pokémon teams (Full 66-SP or EV-less OTS + scouting logs) across all `15×15` leads × `6×6` benches (`8,100` modes) via **Dual-End Hybrid GPU + Multi-Core CPU Work-Stealing**, regulation-isolated DuckDB Matchup Vault caching, interactive **Own-Lead × Opp-Lead Playbook Matrix**, and live adjustable Logit QRE $\beta$.
+4. **Stage 4 — 🧠 Bo1 / Bo3 Replay Coach (OTS & Closed-Sheet Ladder + Tactical HUD)** — Synchronized Showdown player + zero-scroll Tactical HUD (sprite-visualized *Played vs. #1* cards, 8-Pillar equity bars, live LQRE $\beta \in [0.5, 20.0]$ slider, strict VGC vs. Scientific register separation), supporting both **Open Team Sheet (OTS) Bo3** and **Closed-Sheet Bo1** replays (`SmogonChampionsCalc` + DuckDB meta set inference) over a **Zero-GIL Hybrid GPU + CPU Turn Scheduler**.
+5. **Stage 5 — 📊 Session & Tournament Analytics + 💬 Ask Coach Porygon (Live RAG Q&A)** — Per-team DuckDB + CSV telemetry (`data/telemetry/<team>/`) tracking Win Rate, accuracy curve, phase leaks, and lead effectiveness, paired with **ultra-concise 1–2 sentence (`<= 45 words`) local Ollama turn notes** and an interactive **💬 Ask Coach Porygon Q&A Drawer** grounded in your live DuckDB **Training Dossier** (with offline deterministic witness fallback when Ollama isn't running).
 
-> **🇪🇸 Resumen Rápido (Español):** Coach Porygon VGC es un entrenador interactivo y motor matemático en GPU/CPU para **Pokémon VGC Dobles (Regulation M-C / Champions)**. Carga tus replays Bo1/Bo3 de Pokémon Showdown y tus equipos 66-SP (o resuelve los SPs rivales exactos con `smogon/damage-calc` Champions) para auditar cada turno con simulación RNG discreta, protección de peor escenario ($CVaR_{10}$), equilibrio de Nash, **Herramientas Prep Base64 offline (Velocidades y Matriz de Daño sin IA)** y analítica de sesiones Bo3 — **100% bilingüe (ES / EN) y sin LLMs en el motor de cálculo**. En Windows haz doble clic en **`start_replay_coach.bat`** (o compila **`CoachPorygonStudio.exe`**); en Linux/macOS ejecuta **`./start_replay_coach.sh`** — ambos crean y activan `.venv` automáticamente sin tocar tu Python del sistema.
+> **🇪🇸 Resumen Rápido (Español):** Coach Porygon VGC v0.8.0 es una suite guiada de entrenamiento en 5 etapas y motor matemático en GPU/CPU para **Pokémon Champions VGC Dobles (Regulation M-C y M-D)**. Selecciona tu **Equipo Activo** global, audita debilidades y tablas offline Base64 (Velocidades y Daño), entrena leads `90×90` en Lead Lab, revisa replays **Bo1 (sin OTS) y Bo3 (con OTS)**, y haz preguntas directas a tus datos con **💬 Preguntar a Coach Porygon** (RAG local con Ollama o modo determinista offline) — **100% bilingüe (`ES`/`EN`) y con selector `VGC` vs. `Científico`**. En Windows haz doble clic en **`start_replay_coach.bat`**; en Linux/macOS ejecuta **`./start_replay_coach.sh`**.
 
 ---
 
@@ -35,20 +34,20 @@ Coach Porygon VGC boots into a unified **7-Card Cyber-Tactical Command Hub** fea
    - **Windows (Batch):** Double-click **[`start_replay_coach.bat`](start_replay_coach.bat)** (or run `.\start_replay_coach.bat`).
    - **Linux / macOS (Bash):** Run **`./start_replay_coach.sh`** (or `bash start_replay_coach.sh` if the executable bit was lost).
 
-What every launcher does automatically:
-- Finds a **64-bit Python 3.10+** (prefers 3.12 / 3.11), then creates — or transparently **recreates if broken/outdated** — an isolated project **`.venv`** (never pollutes system-wide Python).
-- Checks a SHA-256 stamp of `requirements.txt` (`.venv/.requirements.sha256`) plus full core imports (`torch`, `numpy`, `scipy`, `duckdb`, `py_mini_racer`) so dependency updates sync automatically while subsequent launches boot in ~2s. All `pip` calls retry on flaky networks.
-- Auto-detects a **working** NVIDIA driver (`nvidia-smi -L`, incl. WSL2) and installs the first matching **CUDA PyTorch** wheel (`cu128` → `cu126` → `cu124` → `cu121`), falling back to CPU PyTorch; unsupported GPUs are remembered (`.venv/.cuda_attempt`) so torch is never reinstalled on every launch.
-- Forces UTF-8, sets `PYTHONPATH`, starts Replay Coach Studio at **`http://127.0.0.1:8765/`**, and opens your browser (`--no-browser` or `COACH_NO_BROWSER=1` to skip).
+What both v0.8.0 launchers do automatically:
+- Find a **64-bit Python 3.10+** (prefers 3.12 / 3.11) and create — or transparently recreate if broken — an isolated project **`.venv`**.
+- Verify a SHA-256 stamp of `requirements.txt` (`.venv/.requirements.sha256`) plus core imports (`torch`, `numpy`, `scipy`, `duckdb`, `py_mini_racer`) so subsequent launches boot in ~2s.
+- Auto-detect a **working** NVIDIA driver (`nvidia-smi -L`, incl. WSL2) and install the first matching **CUDA PyTorch** wheel (`cu128` → `cu126` → `cu124` → `cu121`), falling back to CPU PyTorch (`.venv/.cuda_attempt` prevents redundant retries).
+- **Smart Port Detection & Preflight Banner:** If Coach Porygon Studio is already running on `127.0.0.1:8765`, re-opens the browser to the live session and exits `0`; if `8765` is occupied by another app, auto-hops to the first free port in `8766..8775`. Prints a hardware/VRAM/Ollama preflight banner before launch.
 
-*(Pass server flags straight through any launcher, e.g. `./start_replay_coach.sh --device cpu --port 9000` or `.\start_replay_coach.bat --port 9000`.)*
+*(Useful launcher flags on both `.sh` and `.bat`: `--check` for full hardware/VRAM/Ollama diagnostics, `--help`, `--model qwen2.5:7b`, `--no-llm`, `--no-browser`, `--device {auto,cuda,cpu}`, `--port 9000`.)*
 
 ### Option B — No-Git Release Bundles (no `.exe`, just the launchers)
 Download from the **[GitHub Releases](https://github.com/esquedev/coach-porygon-vgc/releases/latest)** page, extract the **full** archive, and run the launcher:
 - **Windows:** `CoachPorygonVGC-windows.zip` → double-click `start_replay_coach.bat` *(tip: right-click the zip → Properties → **Unblock** before extracting to avoid the SmartScreen prompt)*.
 - **Linux / macOS:** `CoachPorygonVGC-linux-macos.tar.gz` → `tar xzf … && cd CoachPorygonVGC && ./start_replay_coach.sh`.
 
-Bundles are built by [`.github/workflows/release.yml`](.github/workflows/release.yml) **only for `v*` tags that are ancestors of `origin/main` and pass the full test + anti-hallucination suite**, and ship with `SHA256SUMS.txt` + SLSA provenance (see [`SECURITY.md`](SECURITY.md)).
+Bundles are built by [`.github/workflows/release.yml`](.github/workflows/release.yml) **only for `v*` tags that are ancestors of `origin/main` and pass the full test + 8-gate anti-hallucination suite**, and ship with `SHA256SUMS.txt` + SLSA provenance (see [`SECURITY.md`](SECURITY.md)).
 
 ### Option C — Manual Setup (PowerShell / Bash)
 ```powershell
@@ -99,7 +98,7 @@ Traditional Pokémon simulators use slow Python object trees and nested `if/else
 | Tensor | Shape | What It Stores |
 | :--- | :--- | :--- |
 | **`F` (Field)** | `[Strats_1, Strats_2, K, 26]` | Weather & Terrain one-hots/timers, Trick Room, Gravity, Tailwind, Reflect/Light Screen/Aurora Veil, Mega flags, Toxic Spikes. |
-| **`P` (Roster)** | `[Strats_1, Strats_2, K, 8, 96]` | 8 fixed slots (`0–3` `trainer_1`, `4–7` `trainer_2`) × HP, L50 stats, boosts (`-6..+6`), status/Disguise, dual-types, items, abilities, Mega payload, and **2-Turn Persistent State (`88..95`)** (`STOMPING_PRIMED`, `LAST_MOVE_FAILED`, `CONSEC_USE`, `RECHARGE`, `CHARGING`, `ENCORE`). |
+| **`P` (Roster)** | `[Strats_1, Strats_2, K, 8, 98]` | 8 fixed slots (`0–3` `trainer_1`, `4–7` `trainer_2`) × HP, L50 stats, boosts (`-6..+6`), status/Disguise, dual-types, items, abilities, Mega payload, and **2-Turn Persistent & Protection State (`88..97`)** (`STOMPING_PRIMED`, `LAST_MOVE_FAILED`, `CONSEC_USE`, `RECHARGE`, `CHARGING`, `ENCORE`, `PROTECT_STREAK`, `SUB_HP`). |
 | **`M` (Moves)** | `[Strats_1, Strats_2, K, 8, 4, 60]` | 4 DuckDB-compiled move vectors per slot (BP, accuracy, priority, 18-type one-hot, multi-hit, recharge/contact/slicing/punch/pulse/bite/bullet flags). |
 
 ### Worked Example: One Branchless Operation (`Switch-In + Intimidate`)
@@ -110,13 +109,13 @@ Instead of branching with `if mon.switched:`, every game mechanic is a **matrix 
 
 ### End-to-End Architecture Pipeline
 
-![Coach Porygon VGC Zero-AI Architecture Pipeline](docs/images/architecture_pipeline.svg)
+![Coach Porygon VGC Deterministic Pipeline & Guided Training Architecture](docs/images/architecture_pipeline.svg)
 
 1. **Permutation Matrix Multiply (`Π · P_before = P_after`):** Selecting *Switch Slot A → Bench 1* swaps Row `0` (`Charizard`) and Row `2` (`Incineroar`) via permutation matrix `Π`, while the persistence mask `m` zeroes temporary stat boosts (`SpA +2 → 0`) on the outgoing Pokémon in the exact same multiply.
 2. **Masked Vector Addition (`Intimidate + Defiant + White Herb`):** Opposing Active Rows `r4` (`Kingambit`) and `r5` (`Sneasler`) receive `-1 Atk` from `Incineroar`, then branchless counter-gates add `+2 Atk` for `Defiant` and restore `< 0 → 0` + `Unburden (2× Speed)` for `White Herb` — letting the GPU automatically spot and penalize bad Intimidate traps in Nash/IEDS!
 
 **Why this extrapolates cleanly to the whole engine:**
-- **Mega Evolution (Phase 2, Priority `+5.5`):** Exact same blend formula (`Stats' = (1 - m)·Stats + m·MegaStats`) with instantaneous Regulation M-C speed recalculation.
+- **Mega Evolution (Phase 2, Priority `+5.5`):** Exact same blend formula (`Stats' = (1 - m)·Stats + m·MegaStats`) with instantaneous Champions speed recalculation.
 - **Type Effectiveness (Phase 4):** Bilinear matrix contraction across the `18 × 18` type chart (`m_typeᵀ · T · t_1 × m_typeᵀ · T · t_2`), plus exact weather stat buffs (Rock `1.5× SpD` in Sand, Ice `1.5× Def` in Snow).
 - **Discrete RNG & Downside Risk (`CVaR_10`):** Zero expected-value smearing — every thread `k` spins a SplitMix64 Dual-Draw wheel for accuracy, crits, and the 16 cartridge damage rolls (`{85..100}/100`), then ranks plays by $U_{\text{risk}} = 0.75\,\mathbb{E}[U] + 0.25\,CVaR_{0.10}[U]$ through **IEDS → Zero-Sum Nash LP → Logit QRE** (plus optional **Selective 2-Ply Lookahead** on the Strict-IEDS core).
 
@@ -124,12 +123,12 @@ Instead of branching with `if mon.switched:`, every game mechanic is a **matrix 
 
 ## 3. Capabilities & Visual Showcase
 
-### A. Replay Coach Studio (`apps/replay_coach/`)
-A 3-step guided local web app featuring:
-- **Step 1 — Bo1 / Bo3 Bundle & Clamped 66-SP OTS Workbench:** Drag-and-drop **1 to 3 Showdown replays (`G1`/`G2`/`G3`)** together to auto-extract opponent `|showteam|` OTS and solve exact clamped 66-SP bounds (`[min_sp, max_sp]`) via the vendored offline **`smogon/damage-calc` Champions** engine (`mini-racer` / `quickjs`, zero Node.js required). Locked (`🔒`) and bounded stats cannot be overridden; adjust remaining unobserved SPs interactively with live Level 50 stat previews, searchable DuckDB team library with sprites, and optional **`2-Ply (Turn+2)`** lookahead toggle.
-- **Step 2 — Live Tensor Core Execution Console:** Real-time SSE phase-by-phase log (`COMPILE → PRUNE → PHASE 1–5 → IEDS → PLY_2 → NASH_QRE → VERDICT`) with live Stop / Resume / Restart controls and seamless `G1`/`G2`/`G3` game switching.
-- **Step 3 — Synchronized Showdown Review & Bo3 Session Analytics:** Official Showdown battle playback synced to turn verdicts (`!!`, `!`, `?!`, `?`, `??`), unified top player controls, **4-profile bilingual switcher (`ES`/`EN` × `VGC`/`Scientific`)**, team CSV telemetry export, **Bo3 Session Analytics Dashboard**, and 1-click diagnostic **Bug Log Generator**.
-- **Topbar `Prep Tools` (`Herramientas Prep`) View — Zero-AI Offline Base64 Mobile Generator:** Pick any saved DuckDB roster or paste any Regulation M-C 66-SP team, choose `Top 20 / 35 / 50`, interactively preview **Speed Tiers** (exact 31-IV Champions Lv. 50 speeds + Base/Mega switchers + dynamic team speed-doubling toggles) and **Damage & KO Matrix** (pre-computed exact `smogon/damage-calc` Champions 16-roll tables across all **5 Weathers** `Clear/Sun/Rain/Sand/Snow`, all **5 Terrains** `None/Electric/Grassy/Psychic/Misty`, Spread vs. Single-Target, Helping Hand, Screens, Crit, Burn, Partner Double-Up, Focus Sash/Sitrus/Resist Berries/Terrain Seeds, and 7 legal `≤ 66 SP` bulk profiles), and 1-click download a portable single-file offline `.html` for your phone — **zero AI subscription required!**
+### A. Guided VGC Training Studio (`apps/replay_coach/`)
+A 5-stage guided local training web app featuring:
+- **Global Active Team & 5-Stage Roadmap:** Pick your Active Team once in the topbar to pre-load it across Team Analyzer, Speed Tiers, Damage Matrix, Lead Lab, Replay Coach, Analytics, and **Ask Coach Porygon Q&A**, with live stage completion badges and cross-tool handoff buttons (*Review → Drill Rival in Lead Lab*, *Team Analyzer → Speed/Damage*, *Analytics → Fix Weakest Phase*).
+- **Bo1 / Bo3 Bundle & Clamped 66-SP Workbench:** Drag-and-drop **1 to 3 Showdown replays (`G1`/`G2`/`G3`)** (with OTS `|showteam|` or Closed-Sheet Bo1 ladder inference) to solve exact clamped 66-SP bounds (`[min_sp, max_sp]`) via the vendored offline **`smogon/damage-calc` Champions** engine (`mini-racer` V8, zero Node.js required).
+- **Synchronized Showdown Review, Concise Ollama & Live Coach Q&A:** Official Showdown battle playback synced to turn verdicts (`!!`, `!`, `?!`, `?`, `??`), **4-mode switcher (`ES`/`EN` × `VGC`/`Scientific`)**, **1–2 sentence (`<= 45 words`) local Ollama turn notes**, and the **💬 Ask Coach Porygon** Q&A drawer grounded in your live DuckDB Training Dossier.
+- **Offline Base64 Mobile Prep Tools (`Speed Tiers` & `Damage Matrix`):** Pick any saved DuckDB roster (`Reg M-C` or `Reg M-D`), interactively inspect exact 31-IV Lv. 50 speeds and 16-roll damage across all **5 Weathers × 5 Terrains**, and 1-click download a single-file `.html` for your phone — **zero AI subscription required!**
 
 | Step 1 — Match & Full OTS Setup | Step 3 — Synchronized Replay & Coach Advice |
 | :---: | :---: |
@@ -138,11 +137,12 @@ A 3-step guided local web app featuring:
 ---
 
 ### B. Zero-AI Automated Offline Mobile-Portable Prep Tools (Base64 HTMLs)
-Generate zero-dependency, single-file Base64 HTML reports for **any** 6-Pokémon Regulation M-C team directly from the Studio **`Prep Tools`** view or via the headless CLI (`scripts/generate_prep_tools.py`) — powered 100% by in-memory DuckDB, local Base64 sprites, and vendored `smogon/damage-calc` Champions:
+Generate zero-dependency, single-file Base64 HTML reports for **any** 6-Pokémon Champions (`reg_mc` or `reg_md`) team directly from the Studio **`Prep Tools`** view or via the headless CLI (`scripts/generate_prep_tools.py`):
 
 ```bash
 PYTHONPATH=src:. .venv/bin/python scripts/generate_prep_tools.py \
   --team data/teams/char_y_v4.txt \
+  --regulation reg_md \
   --top-n 50 \
   --out-dir reports/prep_tools \
   --lang en
@@ -155,9 +155,9 @@ PYTHONPATH=src:. .venv/bin/python scripts/generate_prep_tools.py \
 ---
 
 ### C. Antigravity IDE Agentic Coaching Workflows
-Built-in workspace rules ([`AGENTS.md`](AGENTS.md)) and skills turn Antigravity IDE into a Regulation M-C Head Coach (`[SESSION: TRAINER]`) grounded strictly in in-memory DuckDB (`pokedex`, `moves`, `items`, `abilities`, `tournament_team_slots`):
+Built-in workspace rules ([`AGENTS.md`](AGENTS.md)) and skills turn Antigravity IDE into a Champions Head Coach (`[SESSION: TRAINER]`) grounded strictly in in-memory DuckDB (`pokedex`, `moves`, `items`, `abilities`, `tournament_team_slots`):
 - **`team-modes-and-preview-playbook`:** Computes all 15 4-mon modes and 15 lead pairs for any 66-SP roster into a 90-second Team Preview Decision-Tree Playbook.
-- **`battle-telemetry-feedback`:** Extracts Showdown battle logs into `data/telemetry/<team>/battles_telemetry.csv` with standardized coaching audit tags (`[LEAD_EVAL]`, `[MEGA_DECISION]`, `[VARIANCE_AUDIT]`, `[NASH_REGRET]`).
+- **`battle-telemetry-feedback`:** Audits Showdown replays into `data/telemetry/<team>/battles_telemetry.csv` with standardized coaching tags (`[LEAD_EVAL]`, `[MEGA_DECISION]`, `[VARIANCE_AUDIT]`, `[NASH_REGRET]`).
 
 ![Antigravity IDE Agentic Coaching Workflow](docs/images/antigravity_ide.png)
 
@@ -165,7 +165,7 @@ Built-in workspace rules ([`AGENTS.md`](AGENTS.md)) and skills turn Antigravity 
 
 ## 4. Headless Bo1/Bo3 CLI & Test Suite
 
-### Headless Bo1/Bo3 OTS 66-SP & Tensor Core CLI (`scripts/coach_bo3.py`)
+### Headless Bo1/Bo3 OTS & Closed-Sheet Tensor Core CLI (`scripts/coach_bo3.py`)
 ```bash
 PYTHONPATH=src:. python3 scripts/coach_bo3.py \
   --team data/teams/char_y_v4.txt \
@@ -175,10 +175,10 @@ PYTHONPATH=src:. python3 scripts/coach_bo3.py \
   --style vgc \
   --export-csv char_y_v4
 ```
-*(Supports `--opp-ots <file>` for Bo1 replays without `|showteam|`, `--two-ply` for Selective 2-Ply Lookahead, `--no-sim` for instant 66-SP solving only, `--device {auto,cuda,cpu}`, `--lang {es,en}`, and `--style {vgc,scientific}`.)*
+*(Supports Closed-Sheet Bo1 replays automatically via DuckDB + `SmogonChampionsCalc` set inference, optional `--opp-ots <file>`, `--two-ply` for Selective 2-Ply Lookahead, `--no-sim` for instant 66-SP solving only, `--device {auto,cuda,cpu}`, `--lang {es,en}`, and `--style {vgc,scientific}`.)*
 
 ### Verification, Git Pre-Hooks & Contributing (`develop` & `main`)
-See **[`CONTRIBUTING.md`](CONTRIBUTING.md)** for full developer guidelines, 7-gate anti-hallucination checks, and release rules.
+See **[`CONTRIBUTING.md`](CONTRIBUTING.md)** for full developer guidelines, 8-gate anti-hallucination checks, and release rules.
 ```powershell
 # Windows (PowerShell)
 $env:PYTHONPATH = "src;."
@@ -187,10 +187,10 @@ $env:PYTHONPATH = "src;."
 # Linux / macOS — Full suite + TestAT-1..10 Acceptance & Anti-Hallucination Model Fuzzer
 PYTHONPATH=src:. .venv/bin/pytest tests/ -q
 
-# Activate local versioned Git pre-commit (7 gates + V8 JS check) & pre-push hooks
+# Activate local versioned Git pre-commit (Flake8 + 8 gates + V8 JS check) & pre-push hooks
 ./scripts/install_git_hooks.sh
 ```
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) automatically runs **Lint & 7-Gate Anti-Hallucination Scanner**, **Unit/Integration Tests (`3.11`/`3.12`)**, **Acceptance Test & Anti-Hallucination Model Fuzzer**, and **Package + Launcher Check** on every push and PR targeting `develop` or `main`. Only when `main` passes full CI does [`.github/workflows/build-windows-launcher.yml`](.github/workflows/build-windows-launcher.yml) compile and publish `CoachPorygonStudio.exe`.
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) automatically runs **Flake8 & 8-Gate Anti-Hallucination Scanner**, **Unit/Integration Tests (`3.11`/`3.12`)**, **Acceptance Test & Anti-Hallucination Model Fuzzer**, and **Package + Launcher Check** on every push and PR targeting `develop` or `main`. Tagged releases (`v*` on `main`) publish verified `CoachPorygonVGC-windows.zip` and `CoachPorygonVGC-linux-macos.tar.gz` bundles via [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 ---
 

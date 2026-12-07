@@ -25,7 +25,7 @@ from engine.parser.showdown_parser import (
 
 @dataclass
 class TurnTelemetryRecord:
-    """Telemetry record for a single battle turn."""
+    """Telemetry record for a single battle turn (`1 row = 1 turn`)."""
 
     match_id: str
     timestamp: str
@@ -47,6 +47,26 @@ class TurnTelemetryRecord:
     field_conditions: str
     winner: str
     comment: str = ""
+    regulation: str = "reg_md"
+    format_name: str = ""
+    game_number: int = 1
+    replay_id: str = ""
+    trainer_1_elo: str = ""
+    trainer_2_elo: str = ""
+    nash_value: float = 0.0
+    qre_value: float = 0.0
+    actual_ev: float = 0.0
+    cvar_10: float = 0.0
+    nash_regret: float = 0.0
+    nash_pct: float = 0.0
+    ieds_survived: bool = True
+    strict_dominated_by: str = ""
+    top_nash_action: str = ""
+    verdict_key: str = ""
+    skill_delta: float = 0.0
+    luck_delta: float = 0.0
+    telemetry_tags: str = ""
+    llm_model: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert record to dictionary for CSV writing."""
@@ -315,7 +335,6 @@ def extract_turn_telemetry(
             }
         return turn_data[t_num]
 
-    last_active_attacker: Optional[str] = None
     last_attacker_is_t2: Optional[bool] = None
     last_move_name: Optional[str] = None
     vanished_mons: Set[Tuple[bool, str]] = set()
@@ -339,7 +358,6 @@ def extract_turn_telemetry(
                 for k_a, v_a in list(t2_aliases.items()):
                     if v_a == 1:
                         t2_aliases[k_a] = 0
-            last_active_attacker = None
             last_attacker_is_t2 = None
             last_move_name = None
             entry = get_turn_entry(current_turn)
@@ -642,7 +660,6 @@ def extract_turn_telemetry(
             mv_name = m_move.group(2).strip()
             is_opp = line.startswith("The opposing ")
             last_attacker_is_t2 = is_opp
-            last_active_attacker = mon_nick
             last_move_name = mv_name
             vanished_mons.discard((is_opp, mon_nick.lower()))
             if is_opp:
@@ -816,7 +833,63 @@ CSV_COLUMNS: List[str] = [
     "field_conditions",
     "winner",
     "comment",
+    "regulation",
+    "format_name",
+    "game_number",
+    "replay_id",
+    "trainer_1_elo",
+    "trainer_2_elo",
+    "nash_value",
+    "qre_value",
+    "actual_ev",
+    "cvar_10",
+    "nash_regret",
+    "nash_pct",
+    "ieds_survived",
+    "strict_dominated_by",
+    "top_nash_action",
+    "verdict_key",
+    "skill_delta",
+    "luck_delta",
+    "telemetry_tags",
+    "llm_model",
 ]
+
+_DEFAULT_ROW_VALUES: Dict[str, Any] = {
+    "regulation": "reg_md",
+    "format_name": "",
+    "game_number": 1,
+    "replay_id": "",
+    "trainer_1_elo": "",
+    "trainer_2_elo": "",
+    "nash_value": 0.0,
+    "qre_value": 0.0,
+    "actual_ev": 0.0,
+    "cvar_10": 0.0,
+    "nash_regret": 0.0,
+    "nash_pct": 0.0,
+    "ieds_survived": True,
+    "strict_dominated_by": "",
+    "top_nash_action": "",
+    "verdict_key": "",
+    "skill_delta": 0.0,
+    "luck_delta": 0.0,
+    "telemetry_tags": "",
+    "llm_model": "",
+}
+
+
+def _normalize_csv_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize a telemetry dict to exact `CSV_COLUMNS` with defaults for missing v2 keys."""
+    out: Dict[str, Any] = {}
+    for col in CSV_COLUMNS:
+        if col in row and row[col] is not None:
+            out[col] = row[col]
+        elif col in _DEFAULT_ROW_VALUES:
+            out[col] = _DEFAULT_ROW_VALUES[col]
+        else:
+            out[col] = ""
+    return out
 
 
 def save_telemetry_to_csv(
@@ -829,14 +902,29 @@ def save_telemetry_to_csv(
     path.parent.mkdir(parents=True, exist_ok=True)
 
     file_exists = path.exists() and path.stat().st_size > 0
+    if append and file_exists:
+        needs_rewrite = False
+        existing_rows: List[Dict[str, Any]] = []
+        with open(path, mode="r", newline="", encoding="utf-8") as rf:
+            reader = csv.DictReader(rf)
+            existing_fields = list(reader.fieldnames or [])
+            if existing_fields != CSV_COLUMNS:
+                needs_rewrite = True
+                existing_rows = [_normalize_csv_row(r) for r in reader]
+        if needs_rewrite:
+            with open(path, mode="w", newline="", encoding="utf-8") as wf:
+                writer = csv.DictWriter(wf, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(existing_rows)
+
     mode = "a" if append and file_exists else "w"
 
-    with open(path, mode=mode, newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+    with open(path, mode="a" if mode == "a" else "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, extrasaction="ignore")
         if not file_exists or mode == "w":
             writer.writeheader()
         for r in records:
-            writer.writerow(r.to_dict())
+            writer.writerow(_normalize_csv_row(r.to_dict()))
 
     return path
 
@@ -846,6 +934,7 @@ def update_telemetry_comment(
     match_id: str,
     turn: int,
     comment: str,
+    llm_model: str = "",
 ) -> bool:
     """Update or inject a comment for a specific turn in an existing CSV file."""
     path = Path(csv_path)
@@ -858,14 +947,17 @@ def update_telemetry_comment(
     with open(path, mode="r", newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if row.get("match_id") == match_id and int(row.get("turn", 0)) == int(turn):
-                row["comment"] = comment
+            norm_row = _normalize_csv_row(row)
+            if norm_row.get("match_id") == match_id and int(float(norm_row.get("turn", 0) or 0)) == int(turn):
+                norm_row["comment"] = comment
+                if llm_model:
+                    norm_row["llm_model"] = llm_model
                 updated = True
-            rows.append(row)
+            rows.append(norm_row)
 
     if updated:
         with open(path, mode="w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)
 
@@ -876,6 +968,7 @@ def batch_update_comments(
     csv_path: str | Path,
     match_id: str,
     comments_by_turn: Dict[int, str],
+    llm_model: str = "",
 ) -> int:
     """Batch update comments for multiple turns belonging to a match_id."""
     path = Path(csv_path)
@@ -888,16 +981,19 @@ def batch_update_comments(
     with open(path, mode="r", newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if row.get("match_id") == match_id:
-                t_num = int(row.get("turn", 0))
+            norm_row = _normalize_csv_row(row)
+            if norm_row.get("match_id") == match_id:
+                t_num = int(float(norm_row.get("turn", 0) or 0))
                 if t_num in comments_by_turn:
-                    row["comment"] = comments_by_turn[t_num]
+                    norm_row["comment"] = comments_by_turn[t_num]
+                    if llm_model:
+                        norm_row["llm_model"] = llm_model
                     update_count += 1
-            rows.append(row)
+            rows.append(norm_row)
 
     if update_count > 0:
         with open(path, mode="w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)
 

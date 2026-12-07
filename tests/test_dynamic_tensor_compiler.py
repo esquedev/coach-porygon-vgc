@@ -14,26 +14,20 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from engine.parser import parse_showdown_chat_log, parse_showdown_paste
+from engine.parser import parse_showdown_paste
 from engine.parser.models import ParsedBattle, ParsedTeam
 from engine.state import TurnStateCompiler
 from engine.vgc_tensor_core import (
     CHOICE_SWITCH_BENCH1,
     CHOICE_SWITCH_BENCH2,
     FIELD_DIM,
-    FieldIdx,
     FieldOpID,
     MON_DIM,
     MOVE_DIM,
-    MonIdx,
     MoveIdx,
     OverrideDefStat,
     OverrideOffStat,
     ROSTER_SLOTS,
-    SLOT_TRAINER_1_A,
-    SLOT_TRAINER_1_B,
-    SLOT_TRAINER_2_A,
-    SLOT_TRAINER_2_B,
     STATUS_TO_IDX,
     ShowdownTensorCompiler,
     TYPE_TO_IDX,

@@ -17,7 +17,6 @@ import threading
 from typing import Any, List
 
 import numpy as np
-import pytest
 
 from apps.replay_coach.ots_db import (
     OTSRosterDatabase,
@@ -848,36 +847,25 @@ def test_persistent_sample_roster_deletion_and_reimport(tmp_path: Path) -> None:
 
 
 def test_reg_md_dossier_v0_3_0_depth_and_mc_isolation() -> None:
-    """Verify the upgraded Regulation M-D Prep Dossier has all 7 deep competitive sections,
-    valid inline JS, zero Tera Blast, and zero leaked rumored M-D species into Reg M-C slug_map."""
-    py_mini_racer = pytest.importorskip("py_mini_racer")
-    dossier_path = REPO_ROOT / "reports" / "reg_md_meta_scout.html"
-    assert dossier_path.is_file()
-    content = dossier_path.read_text(encoding="utf-8")
+    """Verify Regulation M-D Team Analyzer replacement and strict M-C / Rumored M-D asset isolation."""
+    from engine.db_registry import use_regulation
+    from engine.prep_tools import build_team_analyzer_payload
 
-    # All 7 deep tabs & interactive widgets present
-    for required_id in (
-        'id="panel-calcs"',
-        'id="panel-shift"',
-        'id="panel-speed"',
-        'id="panel-playbooks"',
-        'id="panel-checker"',
-        'id="panel-tiers"',
-        'id="panel-blueprints"',
-    ):
-        assert required_id in content, f"Missing Dossier tab panel: {required_id}"
-
-    # Zero broken sprites & zero Tera Blast (Champions is strictly Tera-free!)
-    assert 'src=""' not in content
-    assert "Tera Blast" not in content
-    assert content.count("data:image/png;base64,") >= 150
-    assert "CONFIRMED M-D" in content and "RUMORED / UNCONFIRMED" in content
-
-    # Embedded JS compiles cleanly under V8
-    m = re.search(r"<script>(.*?)</script>", content, re.DOTALL)
-    assert m is not None
-    ctx = py_mini_racer.MiniRacer()
-    ctx.eval("new Function(" + repr(m.group(1)) + ");")
+    md_paste = (
+        "Regieleki @ Focus Sash\n"
+        "Ability: Transistor\n"
+        "Level: 50\n"
+        "EVs: 4 HP / 252 SpA / 252 Spe\n"
+        "Timid Nature\n"
+        "- Thunderbolt\n"
+        "- Electroweb\n"
+        "- Volt Switch\n"
+        "- Protect\n"
+    )
+    with use_regulation("reg_md"):
+        report = build_team_analyzer_payload(md_paste, team_name="Regieleki Test", top_n=15).to_dict()
+    assert len(report["pokemon"]) == 1
+    assert len(report["defensive_matrix"]) == 18
 
     # Verify M-C / Rumored M-D Asset Isolation in assets/slug_map.json
     slug_map = json.loads((REPO_ROOT / "assets" / "slug_map.json").read_text(encoding="utf-8"))
@@ -885,5 +873,8 @@ def test_reg_md_dossier_v0_3_0_depth_and_mc_isolation() -> None:
     species_keys = {k.lower() for k in species_map.keys()}
     for rel_path in species_map.values():
         assert "Reg_M-D_rumored" not in str(rel_path), f"Rumored M-D sprite leaked into slug_map: {rel_path}"
-    for rumored_only in ("amoonguss", "flamigo", "porygon-z", "latios-mega", "terrakion"):
-        assert rumored_only not in species_keys, f"Rumored M-D species '{rumored_only}' leaked into slug_map.json!"
+    for rumored_only in ("amoonguss", "carbink", "crobat", "dachsbun", "delibird", "marowak", "marowak-alola", "sawk", "throh"):
+        assert rumored_only not in species_keys, f"Unconfirmed rumored M-D species '{rumored_only}' leaked into slug_map.json!"
+    for confirmed_md in ("flamigo", "porygon-z", "latios-mega", "terrakion"):
+        assert confirmed_md in species_keys, f"Confirmed Reg M-D species '{confirmed_md}' missing from slug_map.json!"
+        assert re.match(r"^assets/sprites/Reg_M-D/", str(species_map[confirmed_md])) is not None

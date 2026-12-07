@@ -14,10 +14,13 @@ cd "$REPO_ROOT"
 
 if [ -f "./.venv/Scripts/python.exe" ]; then
     PY="./.venv/Scripts/python.exe"
+    PY_PATH_VAL="src;."
 elif [ -f "./.venv/bin/python" ]; then
     PY="./.venv/bin/python"
+    PY_PATH_VAL="src:."
 else
     PY="python3"
+    PY_PATH_VAL="src:."
 fi
 
 PROTECTED_PUSH=0
@@ -45,10 +48,10 @@ echo "==========================================================================
 # 2. Enforce full pytest suite + Acceptance Fuzzer on develop/main, or Acceptance Gate on feature branches
 if [ "$PROTECTED_PUSH" = "1" ]; then
     echo " [GIT PRE-PUSH] Protected branch (develop/main) -> Running FULL pytest + Acceptance Fuzzer..."
-    PYTHONPATH="src:." "$PY" -m pytest tests/ -q
+    PYTHONPATH="$PY_PATH_VAL" "$PY" -m pytest tests/ -q
 else
     echo " [GIT PRE-PUSH] Feature branch ($CURRENT_BRANCH) -> Running Acceptance & Model Fuzzer Gate..."
-    PYTHONPATH="src:." "$PY" -m pytest tests/test_acceptance_anti_hallucination.py tests/vgc_tensor_core/test_adversarial_fuzzer.py -q
+    PYTHONPATH="$PY_PATH_VAL" "$PY" -m pytest tests/test_acceptance_anti_hallucination.py tests/vgc_tensor_core/test_adversarial_fuzzer.py -q
 fi
 
 echo "=========================================================================="

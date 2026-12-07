@@ -25,6 +25,7 @@ We bundle local sprites strictly to provide offline tournament preparation and r
 | **Pokémon Champions Mechanics Data (`pokedex`, `moves`, `items`, `abilities`, `learnsets`, `conditions`)** | **[Pokémon Showdown](https://github.com/smogon/pokemon-showdown)** (`data/mods/champions`, `src/engine/data/showdown/`) | MIT License (data schemas & compilation tooling © Guangcong Luo / Pokémon Showdown contributors); underlying game names & stats © Nintendo / Creatures Inc. / GAME FREAK inc. |
 | **VGC Regional Tournament Standings, Rosters & Usage Telemetry** | **[MunchStats](https://www.munchstats.com/)** (`src/engine/data/munchstats/`, `src/engine/munchstats_pipeline/`) | Community VGC tournament statistics and regional standings datasets aggregated by MunchStats. |
 | **Command Hub Hero Banner (`assets/coach_porygon_banner.jpg`)** | Original Non-Commercial Fan Art (AI-assisted, Google C2PA signed) | Created exclusively for this non-commercial fan project. Depicts Pokémon character likeness owned by Nintendo / Creatures Inc. / GAME FREAK inc. / The Pokémon Company. |
+| **Community Partner Badges (`assets/community/pokemex.png`, `assets/community/pokemmunity.png`)** | **PokéMex** & **Pokémmunity** VGC Communities | Community logos displayed in the Studio footer strictly as non-commercial community acknowledgments; marks remain the property of their respective communities. |
 
 ---
 
@@ -101,4 +102,3 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 | **PyMiniRacer (`mini-racer`)** | Hermetic in-process V8 JavaScript execution sandbox for `@smogon/calc` | <https://github.com/bpcreech/PyMiniRacer> | ISC |
 | **V8 JavaScript Engine** (via `mini-racer`) | Embedded JavaScript engine for Smogon Calc & JS syntax guardrails | <https://v8.dev/> | BSD-3-Clause |
 | **pytest** *(dev)* | Unit, integration, and `TestAT-1`..`TestAT-10` acceptance test runner | <https://pytest.org/> | MIT |
-| **Pillow** *(dev/assets)* | Sprite normalization & offline icon packaging | <https://python-pillow.org/> | MIT-CMU |

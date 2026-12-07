@@ -34,7 +34,6 @@ from .phases_pre_attack import (
     T_GRASSY,
     T_MISTY,
     T_NONE,
-    T_PSYCHIC,
     W_CLEAR,
     W_RAIN,
     W_SAND,
@@ -50,10 +49,6 @@ from .schema_and_tables import (
     ItemID,
     MonIdx,
     ROSTER_SLOTS,
-    SLOT_TRAINER_1_A,
-    SLOT_TRAINER_1_B,
-    SLOT_TRAINER_2_A,
-    SLOT_TRAINER_2_B,
     TYPE_TO_IDX,
     build_bilinear_lookup_tables,
 )
@@ -177,7 +172,7 @@ def _execute_end_of_turn_torch(
         M_moves = M_moves.clone()
 
     device = P.device
-    B1, B2, K = P.shape[0], P.shape[1], P.shape[2]
+    B1, B2 = P.shape[0], P.shape[1]
     active_slot_tensor = torch.tensor(ACTIVE_SLOTS, dtype=torch.long, device=device)
 
     active_hp_cur = P[:, :, :, active_slot_tensor, MonIdx.HP_CUR]
@@ -204,11 +199,13 @@ def _execute_end_of_turn_torch(
         (t1 == rock_idx) | (t1 == ground_idx) | (t1 == steel_idx)
         | (has_t2 & ((t2 == rock_idx) | (t2 == ground_idx) | (t2 == steel_idx)))
     )
+    is_magic_guard = active_abil == float(AbilityID.MAGIC_GUARD)
     sand_immune_abil = (
         (active_abil == float(AbilityID.OVERCOAT))
         | (active_abil == float(AbilityID.SAND_FORCE))
         | (active_abil == float(AbilityID.SAND_VEIL))
         | (active_abil == float(AbilityID.SAND_RUSH))
+        | is_magic_guard
     )
     is_sand_immune = sand_immune_types | sand_immune_abil
 
@@ -276,25 +273,42 @@ def _execute_end_of_turn_torch(
     )
     active_hp_cur = torch.clamp(active_hp_cur + grassy_heal + lefties_heal, max=active_hp_max)
 
+    # Water Veil cures Burn on alive active holders before Burn residual chip
+    wv_cure = (active_hp_cur > 0.0) & (active_abil == float(AbilityID.WATER_VEIL)) & (
+        P[:, :, :, active_slot_tensor, MonIdx.STATUS_BURN] > 0.5
+    )
+    if torch.any(wv_cure):
+        P[:, :, :, active_slot_tensor, MonIdx.STATUS_BURN] = torch.where(
+            wv_cure, torch.zeros_like(active_hp_cur), P[:, :, :, active_slot_tensor, MonIdx.STATUS_BURN]
+        )
+        P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY] = torch.where(
+            wv_cure, torch.ones_like(active_hp_cur), P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY]
+        )
+
     # 3. Status Chip Damage (Burn: 1/16, Poison: 1/8, Toxic: N/16) & Salt Cure / Leech Seed
     is_burned = P[:, :, :, active_slot_tensor, MonIdx.STATUS_BURN] > 0.5
     is_poisoned = P[:, :, :, active_slot_tensor, MonIdx.STATUS_POISON] > 0.5
     is_toxic = P[:, :, :, active_slot_tensor, MonIdx.STATUS_TOXIC] > 0.5
 
+    burn_div = torch.where(
+        active_abil == float(AbilityID.HEATPROOF),
+        torch.full_like(active_hp_max, 32.0),
+        torch.full_like(active_hp_max, 16.0),
+    )
     burn_chip = torch.where(
-        is_burned & (active_hp_cur > 0.0),
-        torch.clamp(torch.floor(active_hp_max / 16.0), min=1.0),
+        is_burned & (active_hp_cur > 0.0) & (~is_magic_guard),
+        torch.clamp(torch.floor(active_hp_max / burn_div), min=1.0),
         torch.zeros_like(active_hp_cur),
     )
     poison_chip = torch.where(
-        is_poisoned & (active_hp_cur > 0.0),
+        is_poisoned & (active_hp_cur > 0.0) & (~is_magic_guard),
         torch.clamp(torch.floor(active_hp_max / 8.0), min=1.0),
         torch.zeros_like(active_hp_cur),
     )
 
     toxic_count = torch.clamp(P[:, :, :, active_slot_tensor, MonIdx.TOXIC_COUNTER], min=1.0)
     toxic_chip = torch.where(
-        is_toxic & (active_hp_cur > 0.0),
+        is_toxic & (active_hp_cur > 0.0) & (~is_magic_guard),
         torch.clamp(torch.floor((active_hp_max * toxic_count) / 16.0), min=1.0),
         torch.zeros_like(active_hp_cur),
     )
@@ -305,7 +319,7 @@ def _execute_end_of_turn_torch(
         active_hp_cur - burn_chip - poison_chip - toxic_chip, min=0.0
     )
 
-    # 3.5 Turn-Level Volatile EoT Residuals (Salt Cure, Leech Seed)
+    # 3.5 Turn-Level Volatile EoT Residuals (Salt Cure, Leech Seed, Cud Chew)
     if extra_volatiles:
         salt_cured_8 = extra_volatiles.get("salt_cured")
         if salt_cured_8 is not None:
@@ -317,7 +331,7 @@ def _execute_end_of_turn_torch(
             )
             sc_div = torch.where(is_water_or_steel, torch.full_like(active_hp_max, 4.0), torch.full_like(active_hp_max, 8.0))
             sc_chip = torch.where(
-                sc_act & (active_hp_cur > 0.0),
+                sc_act & (active_hp_cur > 0.0) & (~is_magic_guard),
                 torch.clamp(torch.floor(active_hp_max / sc_div), min=1.0),
                 torch.zeros_like(active_hp_cur),
             )
@@ -332,7 +346,11 @@ def _execute_end_of_turn_torch(
                 ls_src = leech_src_8[:, :, :, act_slot]
                 s_hp = P[:, :, :, act_slot, MonIdx.HP_CUR]
                 s_max = P[:, :, :, act_slot, MonIdx.HP_MAX]
-                ls_active = (ls_src > 0.5) & (s_hp > 0.0)
+                ls_active = (
+                    (ls_src > 0.5)
+                    & (s_hp > 0.0)
+                    & (P[:, :, :, act_slot, MonIdx.ABILITY_ID] != float(AbilityID.MAGIC_GUARD))
+                )
                 if torch.any(ls_active):
                     ls_drain = torch.where(
                         ls_active,
@@ -353,6 +371,24 @@ def _execute_end_of_turn_torch(
                     )
                     P[:, :, :, :, MonIdx.HP_CUR].scatter_(3, src_idx.unsqueeze(-1), new_src_hp.unsqueeze(-1))
             active_hp_cur = P[:, :, :, active_slot_tensor, MonIdx.HP_CUR]
+
+        cud_chew_8 = extra_volatiles.get("cud_chew_pending")
+        if cud_chew_8 is not None:
+            cc_act = (
+                (cud_chew_8[:, :, :, active_slot_tensor] > 0.5)
+                & (active_hp_cur > 0.0)
+                & (active_abil == float(AbilityID.CUD_CHEW))
+            )
+            if torch.any(cc_act):
+                cc_heal = torch.clamp(torch.floor(active_hp_max * 0.25), min=1.0)
+                active_hp_cur = torch.minimum(
+                    active_hp_cur + torch.where(cc_act, cc_heal, torch.zeros_like(cc_heal)),
+                    active_hp_max,
+                )
+                P[:, :, :, active_slot_tensor, MonIdx.HP_CUR] = active_hp_cur
+                cud_chew_8[:, :, :, active_slot_tensor] = torch.where(
+                    cc_act, torch.zeros_like(active_hp_cur), cud_chew_8[:, :, :, active_slot_tensor]
+                )
     else:
         P[:, :, :, active_slot_tensor, MonIdx.HP_CUR] = active_hp_cur
         P[:, :, :, active_slot_tensor, MonIdx.ALIVE_FLAG] = (active_hp_cur > 0.0).float()
@@ -513,6 +549,38 @@ def _execute_end_of_turn_torch(
             max=6.0,
         )
 
+    # Flame Orb & Toxic Orb EoT activation on healthy alive holders (does not deal chip until next turn)
+    cur_healthy_orb = P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY] > 0.5
+    fire_idx, psn_idx = TYPE_TO_IDX["fire"], TYPE_TO_IDX["poison"]
+    orb_is_fire = (t1 == fire_idx) | (has_t2 & (t2 == fire_idx))
+    orb_is_psn_stl = (t1 == psn_idx) | (t1 == steel_idx) | (has_t2 & ((t2 == psn_idx) | (t2 == steel_idx)))
+    orb_burn_immune = (
+        orb_is_fire
+        | (active_abil == float(AbilityID.WATER_VEIL))
+        | (active_abil == float(AbilityID.WATER_BUBBLE))
+        | (active_abil == float(AbilityID.THERMAL_EXCHANGE))
+    )
+    flame_orb_procs = (active_hp_cur > 0.0) & cur_healthy_orb & item_act & (item_id == float(ItemID.FLAME_ORB)) & (~orb_burn_immune)
+    if torch.any(flame_orb_procs):
+        P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY] = torch.where(
+            flame_orb_procs, torch.zeros_like(active_hp_cur), P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY]
+        )
+        P[:, :, :, active_slot_tensor, MonIdx.STATUS_BURN] = torch.where(
+            flame_orb_procs, torch.ones_like(active_hp_cur), P[:, :, :, active_slot_tensor, MonIdx.STATUS_BURN]
+        )
+    cur_healthy_orb = P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY] > 0.5
+    toxic_orb_procs = (active_hp_cur > 0.0) & cur_healthy_orb & item_act & (item_id == float(ItemID.TOXIC_ORB)) & (~orb_is_psn_stl)
+    if torch.any(toxic_orb_procs):
+        P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY] = torch.where(
+            toxic_orb_procs, torch.zeros_like(active_hp_cur), P[:, :, :, active_slot_tensor, MonIdx.STATUS_HEALTHY]
+        )
+        P[:, :, :, active_slot_tensor, MonIdx.STATUS_TOXIC] = torch.where(
+            toxic_orb_procs, torch.ones_like(active_hp_cur), P[:, :, :, active_slot_tensor, MonIdx.STATUS_TOXIC]
+        )
+        P[:, :, :, active_slot_tensor, MonIdx.TOXIC_COUNTER] = torch.where(
+            toxic_orb_procs, torch.ones_like(active_hp_cur), P[:, :, :, active_slot_tensor, MonIdx.TOXIC_COUNTER]
+        )
+
     # 5.5 Auto-promotion of alive bench Pokémon into fainted active slots
     if auto_promote:
         for act_s, (b1_s, b2_s) in [
@@ -637,15 +705,13 @@ def execute_end_of_turn(
 # =============================================================================
 
 from .victory_equity import (
-    EQUITY_ENGINE_VERSION,
-    VictoryEquityBreakdown,
     VictoryEquityWeights,
     compute_victory_equity_torch,
 )
 
 def compute_per_thread_board_utility_torch(
     F_eot: "torch.Tensor",  # [B1, B2, K, 26]
-    P_eot: "torch.Tensor",  # [B1, B2, K, 8, 96]
+    P_eot: "torch.Tensor",  # [B1, B2, K, 8, 98]
     extra_volatiles: Optional[Dict[str, "torch.Tensor"]] = None,
     M_moves: Optional["torch.Tensor"] = None,
     tables: Optional[BilinearLookupTables] = None,

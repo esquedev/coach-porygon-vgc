@@ -1017,7 +1017,7 @@ def format_equilibrium_coach_report(
         )
     lines.append("-" * 92)
     lines.append("MOST LIKELY OPPONENT (TRAINER_2) COUNTER-PLAYS:")
-    for rank, (j_idx, pair_j, desc_j, q_n, q_q) in enumerate(eq_result.top_opponent_actions[:3], start=1):
+    for rank, (_j_idx, pair_j, desc_j, q_n, q_q) in enumerate(eq_result.top_opponent_actions[:3], start=1):
         lines.append(
             f"  #{rank} [{pair_j[0]:2d}, {pair_j[1]:2d}] (Nash={q_n * 100.0:4.1f}%, QRE={q_q * 100.0:4.1f}%): {desc_j}"
         )

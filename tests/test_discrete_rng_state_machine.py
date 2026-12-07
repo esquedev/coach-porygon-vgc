@@ -23,15 +23,11 @@ from engine.parser import parse_showdown_paste
 from engine.parser.models import ParsedBattle, ParsedTeam
 from engine.state import TurnStateCompiler
 from engine.vgc_tensor_core import (
-    AbilityID,
-    ItemID,
     LogicalConstraintEngine,
     MonIdx,
     RNGEventID,
     SLOT_TRAINER_1_A,
-    SLOT_TRAINER_1_B,
     SLOT_TRAINER_2_A,
-    SLOT_TRAINER_2_B,
     ShowdownTensorCompiler,
     TYPE_TO_IDX,
     VgcTensorStateMachine,

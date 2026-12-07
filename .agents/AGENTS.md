@@ -3,15 +3,15 @@
 Canonical engineering standards for `src/engine/` and associated mathematical engines:
 
 1. **Domain Core Isolation & Data Ingestion Boundary:**
-   - Core simulation, mathematical, and inference modules (`src/engine/vgc_tensor_core/`, `src/engine/solver/`, `src/engine/state/`, `src/engine/modes/`, `src/engine/inference/`, `src/engine/parser/`, `src/engine/telemetry/`) represent pure domain logic, statistical mathematics, and tensor contractions with ZERO dependencies on web frameworks (Flask, FastAPI), live network requests, or UI rendering.
-   - **Sanctioned Ingestion Pipeline:** `src/engine/munchstats_pipeline/` is the canonical stdlib-only (`urllib`) tournament ingestion module authorized to fetch MunchStats tournament archives into `src/engine/data/munchstats/raw/archive/` for DuckDB consumption.
-   - All web servers, GUI assets, and standalone user applications (e.g., `apps/replay_coach/`) MUST live strictly under `apps/` and consume `src/engine/` through its public APIs.
+   - Core simulation, mathematical, and inference modules (`src/engine/vgc_tensor_core/`, `src/engine/solver/`, `src/engine/state/`, `src/engine/modes/`, `src/engine/inference/`, `src/engine/parser/`, `src/engine/telemetry/`, `src/engine/prep_tools/`) represent pure domain logic, statistical mathematics, and tensor contractions with ZERO dependencies on web frameworks (Flask, FastAPI), live network requests, or UI rendering.
+   - **Sanctioned Ingestion Pipeline:** `src/engine/munchstats_pipeline/` is the canonical stdlib-only (`urllib`) tournament ingestion module authorized to fetch MunchStats tournament archives into `src/engine/data/munchstats/<regulation>/raw/archive/` for DuckDB consumption.
+   - All web servers, GUI assets, local Ollama HTTP clients, and standalone user applications (e.g., `apps/replay_coach/`) MUST live strictly under `apps/` and consume `src/engine/` through its public APIs.
 
 2. **Type Safety & Documentation:**
    - All public classes, interfaces, tensor dimensions, and math pipelines must use strict PEP 484 type annotations.
    - All modules, classes, and public methods must include comprehensive PEP 257 docstrings.
 
-3. **Format Grounding & Invariants (Regulation M-C):**
+3. **Format Grounding & Invariants (Pokémon Champions — Regulation M-C & M-D):**
    - **Level 50 Champions Stat Formulas (Mandatory 31 IVs):**
      $$\text{HP} = \text{Base} + \text{SP} + 75$$
      $$\text{Stat} = \left\lfloor (\text{Base} + \text{SP} + 20) \cdot \text{NatureMult} \right\rfloor$$
@@ -19,6 +19,7 @@ Canonical engineering standards for `src/engine/` and associated mathematical en
    - **Stat Points (SP):** Exactly 66 total SP budget per Pokémon; maximum 32 SP per stat.
    - **IVs:** Mandatory 31 IVs.
    - **Mechanics:** Mega Evolution resolves at Priority `+5.5` with instantaneous speed tier recalculation. Terastallization is strictly forbidden.
+   - **Regulation Isolation:** `reg_mc` assets are frozen; active regulation selection routes cleanly through `engine.db_registry.use_regulation(regulation)`.
 
 4. **Identifier Convention:**
    - Use `trainer_1` (POV player) and `trainer_2` (opponent player) exclusively throughout the entire codebase.

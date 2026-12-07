@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Regulation M-C 66-SP Deterministic Validator & Level 50 Stat Calculator."""
+"""Pokémon Champions (Regulation M-C & M-D) 66-SP Deterministic Validator & Level 50 Stat Calculator."""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ import json
 import sys
 from pathlib import Path
 from typing import Dict, Mapping, Tuple
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine.db_registry import get_registry
 from engine.game_rules import (
@@ -161,4 +159,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    _src_dir = str(Path(__file__).resolve().parent.parent)
+    if _src_dir not in sys.path:
+        sys.path.insert(0, _src_dir)
     main()

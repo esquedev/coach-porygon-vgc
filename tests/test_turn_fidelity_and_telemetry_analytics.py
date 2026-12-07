@@ -18,11 +18,13 @@ from engine.solver.lead_matchup_solver import (
 from engine.telemetry import (
     CANONICAL_TELEMETRY_TAGS,
     TelemetryAnalyticsConfig,
+    TurnTelemetryRecord,
     build_match_telemetry_analytics,
     classify_turn_telemetry_tags,
     compute_turn_luck_vs_skill,
     discover_telemetry_csv_files,
     format_gfm_telemetry_audit_table,
+    save_telemetry_to_csv,
     summarize_telemetry_csv_corpus,
 )
 from engine.vgc_tensor_core import (
@@ -191,7 +193,7 @@ def test_turn_fidelity_discrepancy_classification_and_corpus_sufficiency() -> No
     assert suff_agg["sample_sufficiency"] == "sufficient"
 
 
-def test_telemetry_analytics_habits_taxonomy_and_gfm_output() -> None:
+def test_telemetry_analytics_habits_taxonomy_and_gfm_output(tmp_path: Path) -> None:
     """Verify 7-tag telemetry classification, habit profiling, luck-vs-skill, and GFM table formatting."""
     sample_turns: List[Dict[str, Any]] = [
         {
@@ -299,10 +301,39 @@ def test_telemetry_analytics_habits_taxonomy_and_gfm_output() -> None:
     assert "| Turn | Board State | Actions Executed | Tactical & Process Audit |" in gfm
     assert not any(box_ch in gfm for box_ch in ("┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘", "│", "─"))
 
-    csv_files = discover_telemetry_csv_files(REPO_ROOT / "data" / "telemetry")
+    team_dir = tmp_path / "telemetry" / "char_y_v4"
+    save_telemetry_to_csv(
+        records=[
+            TurnTelemetryRecord(
+                match_id="match-ci0000000001",
+                timestamp="2026-12-01 22:00:00",
+                turn=1,
+                trainer_1="treces_gc",
+                trainer_2="rival_vgc",
+                trainer_1_active_1="Charizard",
+                trainer_1_active_2="Garchomp",
+                trainer_2_active_1="Incineroar",
+                trainer_2_active_2="Excadrill",
+                trainer_1_moves="[MEGA] Heat Wave; Protect",
+                trainer_2_moves="Fake Out; Rock Slide",
+                damage_dealt_to_trainer_2=48.0,
+                damage_dealt_to_trainer_1=32.0,
+                faints_this_turn="None",
+                variance_events="Crit:Excadrill",
+                weather="Sun",
+                terrain="None",
+                field_conditions="T1_Tailwind",
+                winner="treces_gc",
+                comment="[LEAD_EVAL] [NASH_REGRET] Opening test row",
+            )
+        ],
+        csv_path=team_dir / "battles_telemetry.csv",
+        append=False,
+    )
+    csv_files = discover_telemetry_csv_files(tmp_path / "telemetry")
     corpus = summarize_telemetry_csv_corpus(csv_files)
-    assert corpus["total_turns"] >= 1
-    assert corpus["total_matches"] >= 1
+    assert corpus["total_turns"] == 1
+    assert corpus["total_matches"] == 1
 
 
 def test_centralized_configs_and_slider_ui_hooks() -> None:

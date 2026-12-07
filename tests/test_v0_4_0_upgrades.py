@@ -35,10 +35,9 @@ from apps.replay_coach.ots_db import (
     compute_lead_lab_matchup_hash,
 )
 from apps.replay_coach.protocol_parser import (
-    anonymize_showdown_log_text,
+    PovResolutionError,
     assign_bo3_game_numbers,
     extract_wire_game_number,
-    format_showdown_opponent_label,
     parse_showdown_replay,
 )
 from apps.replay_coach.server import ReplayCoachAppState, make_handler
@@ -284,24 +283,21 @@ def test_lead_lab_deep_turn1_batch_endpoint_and_playbook_ui(tmp_path: Path) -> N
 
 
 def test_showdown_anonymization_elo_true_wire_game_numbers_and_embed_scrub(tmp_path: Path, monkeypatch) -> None:
-    """Verify opponent anonymization to 'Showdown Opponent (Elo N)', true wire Game #
-    preservation on partial Bo3 uploads (e.g., Game 2 + Game 3), and embedded player scrub."""
+    """Verify real Showdown nicknames are preserved (zero anonymization), Elo extracted,
+    true wire Game # preserved on partial Bo3 uploads (e.g., Game 2 + Game 3), and strict POV rejects unknown nicks."""
     import apps.replay_coach.server as srv_mod
     monkeypatch.setattr(srv_mod, "TELEMETRY_ROOT", tmp_path / "telemetry")
 
-    assert format_showdown_opponent_label(1229) == "Showdown Opponent (Elo 1229)"
-    assert format_showdown_opponent_label(None) == "Showdown Opponent (Unrated)"
-
-    # Low-level parser keeps raw name by default, anonymizes when requested
-    raw_parsed = parse_showdown_replay(SAMPLE_REPLAY, pov_trainer="treces_gc", anonymize_opponent=False)
+    # Parser always preserves real Showdown nicknames + Elo
+    raw_parsed = parse_showdown_replay(SAMPLE_REPLAY, pov_trainer="treces_gc")
+    assert raw_parsed.trainer_1_name == "treces_gc"
     assert raw_parsed.trainer_2_name == "MatchaGotMe"
+    assert raw_parsed.raw_trainer_2_name == "MatchaGotMe"
     assert raw_parsed.trainer_2_elo == 1229
 
-    anon_parsed = parse_showdown_replay(SAMPLE_REPLAY, pov_trainer="treces_gc", anonymize_opponent=True)
-    assert anon_parsed.trainer_1_name == "treces_gc"
-    assert anon_parsed.trainer_2_name == "Showdown Opponent (Elo 1229)"
-    assert anon_parsed.raw_trainer_2_name == "MatchaGotMe"
-    assert anon_parsed.is_anonymized_opponent is True
+    # Strict POV fails closed when unknown or empty nicknames are passed
+    with pytest.raises(PovResolutionError):
+        parse_showdown_replay(SAMPLE_REPLAY, pov_nicknames=["UnknownAlt"], strict_pov=True)
 
     # True wire Game # assignment on partial Bo3 (Game 2 & Game 3 ONLY -> must NOT become [1, 2]!)
     g2_html = _make_bo3_wire_html(2, 1795600500, "gen9vgc-2002")
@@ -315,10 +311,10 @@ def test_showdown_anonymization_elo_true_wire_game_numbers_and_embed_scrub(tmp_p
     ]
     assert assign_bo3_game_numbers([partial[1], partial[0]]) == [2, 3]
 
-    st = ReplayCoachAppState(preload_sample=False, db_path=tmp_path / "anon_bo3.duckdb", device="cpu")
+    st = ReplayCoachAppState(preload_sample=False, db_path=tmp_path / "raw_names_bo3.duckdb", device="cpu")
     prev = st.preview_bo3_bundle(replays=partial, pov_trainer="treces_gc")
     assert prev["trainer_1_name"] == "treces_gc"
-    assert prev["trainer_2_name"] == "Showdown Opponent (Elo 1229)"
+    assert prev["trainer_2_name"] == "MatchaGotMe"
     assert prev["trainer_2_elo"] == 1229
     assert [g["game_index"] for g in prev["games"]] == [2, 3]
 
@@ -328,24 +324,16 @@ def test_showdown_anonymization_elo_true_wire_game_numbers_and_embed_scrub(tmp_p
         t1_paste_text=SAMPLE_T1,
         t2_paste_text=SAMPLE_T2,
     )
-    assert loaded["replay"]["trainer_2_name"] == "Showdown Opponent (Elo 1229)"
+    assert loaded["replay"]["trainer_2_name"] == "MatchaGotMe"
     assert [g["game_index"] for g in loaded["bo3_games"]] == [2, 3]
     assert loaded["replay"]["game_index"] == 2
     assert loaded["replay"]["wire_game_number"] == 2
 
-    # Embedded Showdown replay player HTML MUST scrub opponent nickname (keeping POV name intact)
-    scrubbed_html = st.render_official_showdown_player_html()
-    assert "MatchaGotMe" not in scrubbed_html
-    assert "Showdown Opponent (Elo 1229)" in scrubbed_html
-    assert "treces_gc" in scrubbed_html
-
-    # Direct utility test (including |uhtml|bestof| scoreboard & <title> scrubbing!)
-    opp_wire_slot = "p1" if anon_parsed.pov_is_right_side else "p2"
-    scrubbed_direct = anonymize_showdown_log_text(
-        SAMPLE_REPLAY, opp_wire_slot, "MatchaGotMe", "Showdown Opponent (Elo 1229)"
-    )
-    assert "MatchaGotMe" not in scrubbed_direct
-    assert "Showdown Opponent (Elo 1229)" in scrubbed_direct
+    # Embedded Showdown replay player HTML preserves BOTH real player nicknames
+    raw_embed_html = st.render_official_showdown_player_html()
+    assert "MatchaGotMe" in raw_embed_html
+    assert "treces_gc" in raw_embed_html
+    st.close()
 
 
 # =============================================================================
@@ -392,11 +380,11 @@ def test_split_duckdb_own_vs_rival_migration_search_api_and_hub_cta(tmp_path: Pa
     assert migrated["regulation"] == "Reg M-C"
     assert migrated["archetype"] in ("Sun / Weather", "Dual Weather", "Balance", "Rain")
 
-    # Built-in rival seed is anonymized & classified as Trick Room!
+    # Built-in rival seed preserves real trainer nickname & is classified as Trick Room
     rival_seed = db.get_roster("matchagotme_camerupt_tr")
     assert rival_seed is not None
     assert rival_seed["team_scope"] == "rival"
-    assert "MatchaGotMe" not in rival_seed["trainer_hint"]
+    assert rival_seed["trainer_hint"] == "MatchaGotMe"
     assert rival_seed["opponent_elo"] == 1229
     assert "Trick Room" in rival_seed["archetype"]
 
@@ -404,7 +392,7 @@ def test_split_duckdb_own_vs_rival_migration_search_api_and_hub_cta(tmp_path: Pa
     assert classify_team_archetype(SAMPLE_T2) == "Trick Room"
     assert "Sun" in classify_team_archetype(SAMPLE_T1) or "Weather" in classify_team_archetype(SAMPLE_T1)
 
-    # Showdown ladder rival import MUST auto-anonymize nickname!
+    # Showdown ladder rival import preserves real trainer nickname locally
     db.save_roster(
         roster_id="ladder_rival_1",
         display_name="Ladder TR",
@@ -417,8 +405,8 @@ def test_split_duckdb_own_vs_rival_migration_search_api_and_hub_cta(tmp_path: Pa
     )
     saved_r = db.get_roster("ladder_rival_1")
     assert saved_r is not None
-    assert saved_r["trainer_hint"] == "Showdown Opponent (Elo 1640)"
-    assert "SecretLadderNick99" not in saved_r["trainer_hint"]
+    assert saved_r["trainer_hint"] == "SecretLadderNick99"
+    assert saved_r["source_legend"] == "Showdown Ladder · Elo 1640"
 
     # HTTP Search & Update-Meta endpoints
     st = ReplayCoachAppState(preload_sample=False, db_path=legacy_db_path, device="cpu")
@@ -615,75 +603,29 @@ def test_hybrid_scheduler_dual_end_stealing_cancellation_and_thread_safe_duckdb(
 
 
 def test_reg_md_dossier_v0_4_0_regis_signature_team_and_mc_isolation() -> None:
-    """Verify Regieleki, Regidrago, Coach Porygon's 66-SP Signature M-D Team,
-    Champions item legality, V8 JS compilation, and strict Reg M-C asset isolation."""
+    """Verify Regieleki & Regidrago in Regulation M-D DuckDB, V8 Studio JS compilation,
+    and strict Reg M-C vs. Rumored M-D asset isolation."""
     py_mini_racer = pytest.importorskip("py_mini_racer")
-    dossier_path = REPO_ROOT / "reports" / "reg_md_meta_scout.html"
-    assert dossier_path.is_file()
-    content = dossier_path.read_text(encoding="utf-8")
-
-    # All 8 tabs incl. Coach Porygon Signature Hero Tab
-    for required_id in (
-        'id="panel-signature"',
-        'id="panel-calcs"',
-        'id="panel-shift"',
-        'id="panel-speed"',
-        'id="panel-playbooks"',
-        'id="panel-checker"',
-        'id="panel-tiers"',
-        'id="panel-blueprints"',
-    ):
-        assert required_id in content, f"Missing v0.4.0 Dossier panel: {required_id}"
-
-    # Regieleki, Regidrago & full Signature Team present with zero broken sprites / zero Tera Blast
-    for sp in ("Regieleki", "Regidrago", "Heatran-Mega", "Amoonguss", "Primarina", "Incineroar"):
-        assert sp in content
-    assert 'src=""' not in content
-    assert "Tera Blast" not in content
-    assert content.count("data:image/png;base64,") >= 200
-
-    # Verify Signature Team Showdown paste uses ONLY Champions-legal items & 66-SP spreads
-    m_pre = re.search(r'<pre class="sig-paste-pre">(.*?)</pre>', content, re.DOTALL)
-    assert m_pre is not None
-    sig_paste = m_pre.group(1)
-    assert "Safety Goggles" not in sig_paste
-    assert "Choice Specs" not in sig_paste
-    for expected_line in (
-        "Heatran @ Heatranite",
-        "Regidrago @ Dragon Fang",
-        "Regieleki @ Focus Sash",
-        "Amoonguss @ Rocky Helmet",
-        "Primarina @ Leftovers",
-        "Incineroar @ Sitrus Berry",
-    ):
-        assert expected_line in sig_paste
-
-    # Programmatically check COACH_PORYGON_SIGNATURE_TEAM 66-SP invariants
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("gen_md", REPO_ROOT / "scripts" / "generate_reg_md_meta_report.py")
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    sig_roster = mod.COACH_PORYGON_SIGNATURE_TEAM["roster"]
-    assert len(sig_roster) == 6
-    for mon in sig_roster:
-        vals = list(mon["sp"].values())
-        assert sum(vals) == 66, f"{mon['species']} SP sum != 66"
-        assert all(0 <= v <= 32 for v in vals), f"{mon['species']} SP out of [0, 32]"
-
-    # Embedded JS compiles cleanly under V8
-    m_js = re.search(r"<script>(.*?)</script>", content, re.DOTALL)
-    assert m_js is not None
+    app_js = (REPO_ROOT / "apps" / "replay_coach" / "static" / "app.js").read_text(encoding="utf-8")
+    assert re.search(r"function\s+openCoachQaModal", app_js) is not None
     ctx = py_mini_racer.MiniRacer()
-    ctx.eval("new Function(" + repr(m_js.group(1)) + ");")
+    ctx.eval("new Function(" + repr(app_js) + ");")
 
-    # Strict Regulation M-C isolation: Regieleki & Regidrago MUST NOT appear in assets/slug_map.json
+    # Strict post-launch isolation: unconfirmed rumored species stay in Reg_M-D_rumored/,
+    # promoted Reg M-D species resolve in Reg_M-D/, and reg_mc DuckDB stays isolated.
     slug_map = json.loads((REPO_ROOT / "assets" / "slug_map.json").read_text(encoding="utf-8"))
-    species_keys = {k.lower() for k in (slug_map.get("species") or {}).keys()}
-    for rumored in ("regieleki", "regidrago", "amoonguss", "flamigo", "porygon-z", "latios-mega", "terrakion"):
-        assert rumored not in species_keys, f"Rumored M-D species '{rumored}' leaked into slug_map.json!"
-    assert (REPO_ROOT / "assets" / "sprites" / "Reg_M-D_rumored" / "regieleki.png").is_file()
-    assert (REPO_ROOT / "assets" / "sprites" / "Reg_M-D_rumored" / "regidrago.png").is_file()
+    species_map = slug_map.get("species") or {}
+    species_keys = {k.lower() for k in species_map.keys()}
+    for rumored in ("amoonguss", "carbink", "crobat", "dachsbun", "delibird", "marowak", "marowak-alola", "sawk", "throh"):
+        assert rumored not in species_keys, f"Unconfirmed rumored M-D species '{rumored}' leaked into slug_map.json!"
+    assert (REPO_ROOT / "assets" / "sprites" / "Reg_M-D_rumored" / "amoonguss.png").is_file()
+    for confirmed_md in ("regieleki", "regidrago", "flamigo", "porygon-z", "latios-mega", "terrakion"):
+        assert confirmed_md in species_keys, f"Confirmed Reg M-D species '{confirmed_md}' missing from slug_map.json!"
+        assert (REPO_ROOT / "assets" / "sprites" / "Reg_M-D" / f"{confirmed_md}.png").is_file()
+    assert get_registry("reg_md").get_pokemon("Regieleki") is not None
+    assert get_registry("reg_md").get_pokemon("Regidrago") is not None
+    assert get_registry("reg_mc").get_pokemon("Regieleki") is None
+    assert get_registry("reg_mc").get_pokemon("Regidrago") is None
 
 
 # =============================================================================

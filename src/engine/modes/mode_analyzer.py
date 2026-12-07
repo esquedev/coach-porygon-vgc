@@ -128,7 +128,12 @@ class TeamModeAnalyzer:
     """Analyzes all 15 4-mon modes and 15 lead combinations for a team."""
 
     def __init__(self, registry: Optional[VGCDataRegistry] = None) -> None:
-        self.registry: VGCDataRegistry = registry or get_registry()
+        self._pinned_registry: Optional[VGCDataRegistry] = registry
+
+    @property
+    def registry(self) -> VGCDataRegistry:
+        """Return pinned or active-regulation `VGCDataRegistry`."""
+        return self._pinned_registry or get_registry()
 
     def parse_team_paste(self, paste_text: str) -> List[TeamMemberData]:
         """Parses a 6-Pokémon Showdown paste into canonical TeamMemberData."""

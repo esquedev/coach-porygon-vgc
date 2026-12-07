@@ -312,10 +312,10 @@ def _extract_unique_team(paste_text: str) -> List[ParsedPokemon]:
 
 def build_damage_matrix_payload(
     paste_text: str,
-    team_name: str = "My Reg M-C Team",
+    team_name: str = "My Champions Team",
     top_n: int = 50,
 ) -> DamageMatrixPayload:
-    """Pre-compute exact 16-roll Champions damage tables for any 6-Pokémon Reg M-C team."""
+    """Pre-compute exact 16-roll Champions damage tables for any 6-Pokémon Champions team."""
     team_mons = _extract_unique_team(paste_text)
     snapshot = get_top_n_meta_snapshot(top_n=max(top_n, 50))
     defenders = snapshot.entries[: max(1, min(int(top_n), len(snapshot.entries)))]
@@ -328,6 +328,19 @@ def build_damage_matrix_payload(
     attackers_out: List[Dict[str, Any]] = []
     all_moves_out: List[Dict[str, Any]] = []
     sprite_keys_needed: List[str] = []
+
+    # Detect team-wide Fairy Aura (e.g. Floette-Mega) so Fairy calcs reflect live Aura presence
+    team_has_fairy_aura = False
+    for mon in team_mons:
+        if (mon.ability or "").strip().lower() == "fairy aura":
+            team_has_fairy_aura = True
+            break
+        b_dex = query_pokedex_entry(mon.species)
+        if b_dex is not None:
+            m_dex = resolve_mega_form_for_item(b_dex["name"], mon.item)
+            if m_dex is not None and any((ab or "").lower() == "fairy aura" for ab in (m_dex.get("abilities") or [])):
+                team_has_fairy_aura = True
+                break
 
     # Execution descriptors for batched SmogonChampionsCalc
     # Each task records: (form_move_key, def_idx, prof_key, weather, terrain, single_flag, seed_flag)
@@ -472,8 +485,6 @@ def build_damage_matrix_payload(
                 else:
                     unique_prof_keys = ("min0", "bal", "balSpd", "maxDef", "maxSpd")
 
-                spread_flags = (0, 1) if mv_meta["isSpread"] else (0,)
-
                 for def_idx, defender in enumerate(defenders):
                     rel_weathers = _relevant_weathers(
                         move_name=smogon_name,
@@ -540,6 +551,7 @@ def build_damage_matrix_payload(
                                         game_type="Singles" if use_singles_for_ef else "Doubles",
                                         weather=WEATHER_TO_SMOGON[w_key],
                                         terrain=TERRAIN_TO_SMOGON[t_key],
+                                        is_fairy_aura=bool(team_has_fairy_aura or defender.top_ability == "Fairy Aura"),
                                     )
                                     for p_key in unique_prof_keys:
                                         prof = defender.profiles[p_key]

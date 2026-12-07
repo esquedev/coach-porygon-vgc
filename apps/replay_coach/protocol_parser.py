@@ -201,19 +201,108 @@ class ParsedReplay:
     hp_tick_observations: List[HpTickObservation] = field(default_factory=list)
     trainer_1_showteam_ots: Dict[str, ParsedPokemon] = field(default_factory=dict)
     trainer_2_showteam_ots: Dict[str, ParsedPokemon] = field(default_factory=dict)
+    trainer_1_revealed_sets: Dict[str, ParsedPokemon] = field(default_factory=dict)
+    trainer_2_revealed_sets: Dict[str, ParsedPokemon] = field(default_factory=dict)
     game_index: int = 1
     raw_trainer_2_name: str = ""
     trainer_1_elo: Optional[int] = None
     trainer_2_elo: Optional[int] = None
     wire_game_number: Optional[int] = None
-    is_anonymized_opponent: bool = False
+    detected_regulation: Optional[str] = None
 
 
-def format_showdown_opponent_label(elo: Optional[int] = None) -> str:
-    """Format a privacy-safe anonymized legend for Showdown ladder opponents."""
-    if elo is not None and int(elo) > 0:
-        return f"Showdown Opponent (Elo {int(elo)})"
-    return "Showdown Opponent (Unrated)"
+class PovResolutionError(ValueError):
+    """Raised when supplied Showdown nicknames cannot unambiguously resolve POV."""
+
+    def __init__(
+        self,
+        message: str,
+        detected_players: Sequence[str],
+        provided_nicknames: Sequence[str],
+        game_index: int = 1,
+    ) -> None:
+        super().__init__(message)
+        self.detected_players = [str(p) for p in detected_players if str(p or "").strip()]
+        self.provided_nicknames = [str(n) for n in provided_nicknames if str(n or "").strip()]
+        self.game_index = int(game_index or 1)
+
+
+def parse_nickname_list(raw: Optional[str | Sequence[str]]) -> List[str]:
+    """Split a comma/semicolon/newline-delimited nickname string or sequence cleanly."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = re.split(r"[,;\r\n]+", raw)
+    else:
+        parts = []
+        for item in raw:
+            parts.extend(re.split(r"[,;\r\n]+", str(item or "")))
+    out: List[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        cleaned = str(part or "").strip()
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(cleaned)
+    return out
+
+
+def resolve_pov_wire_strict(
+    wire_players: Dict[str, str],
+    nicknames: Sequence[str],
+    game_index: int = 1,
+) -> str:
+    """Resolve POV wire side strictly from explicit nicknames; raise PovResolutionError otherwise."""
+    left_name = str(wire_players.get(_WIRE_LEFT) or "").strip()
+    right_name = str(wire_players.get(_WIRE_RIGHT) or "").strip()
+    detected = [n for n in (left_name, right_name) if n]
+    clean_nicks = parse_nickname_list(nicknames)
+    nick_set = {n.lower() for n in clean_nicks}
+
+    if not nick_set:
+        raise PovResolutionError(
+            f"Game {game_index}: Enter your Showdown nickname(s) matching one of the players ({', '.join(detected) or 'unknown'}).",
+            detected_players=detected,
+            provided_nicknames=clean_nicks,
+            game_index=game_index,
+        )
+
+    left_hit = bool(left_name and left_name.lower() in nick_set)
+    right_hit = bool(right_name and right_name.lower() in nick_set)
+
+    if left_hit and right_hit:
+        raise PovResolutionError(
+            f"Game {game_index}: Both detected players ({left_name}, {right_name}) matched your nickname list; narrow it down.",
+            detected_players=detected,
+            provided_nicknames=clean_nicks,
+            game_index=game_index,
+        )
+    if left_hit:
+        return _WIRE_LEFT
+    if right_hit:
+        return _WIRE_RIGHT
+
+    raise PovResolutionError(
+        f"Game {game_index}: None of your nicknames ({', '.join(clean_nicks)}) matched the players in this replay ({', '.join(detected) or 'none'}).",
+        detected_players=detected,
+        provided_nicknames=clean_nicks,
+        game_index=game_index,
+    )
+
+
+def detect_regulation_from_format(format_name: str) -> Optional[str]:
+    """Infer `'reg_md'` or `'reg_mc'` from a Showdown `|tier|` format string when recognizable."""
+    f_low = str(format_name or "").strip().lower()
+    if not f_low:
+        return None
+    if any(tok in f_low for tok in ("reg m-d", "reg md", "regd", "reg d", "regulation m-d", "regulation d")):
+        return "reg_md"
+    if any(tok in f_low for tok in ("reg m-c", "reg mc", "regc", "reg c", "regulation m-c", "regulation c")):
+        return "reg_mc"
+    return None
 
 
 def extract_wire_game_number(raw_input: str) -> Optional[int]:
@@ -230,58 +319,6 @@ def extract_wire_game_number(raw_input: str) -> Optional[int]:
         except ValueError:
             pass
     return None
-
-
-def anonymize_showdown_log_text(
-    raw_log: str,
-    opp_wire: str,
-    raw_opp_name: str,
-    anon_label: str,
-) -> str:
-    """Scrub opponent Showdown nickname from wire player/chat/timer/uhtml/win/HTML lines without mutating battle tags."""
-    if not raw_log or not raw_opp_name or raw_opp_name == anon_label:
-        return raw_log
-    opp_lower = raw_opp_name.strip().lower()
-    opp_slug = _norm_id(raw_opp_name)
-    pat = re.compile(re.escape(raw_opp_name), flags=re.IGNORECASE)
-    pat_slug = re.compile(re.escape(opp_slug), flags=re.IGNORECASE) if opp_slug else None
-    out_lines: List[str] = []
-    for ln in raw_log.splitlines():
-        if ln.startswith("|"):
-            toks = ln.split("|")
-            cmd = toks[1] if len(toks) > 1 else ""
-            if cmd == "player" and len(toks) >= 4 and toks[2].strip() == opp_wire and toks[3].strip():
-                toks[3] = anon_label
-                out_lines.append("|".join(toks))
-                continue
-            if cmd == "win" and len(toks) >= 3 and toks[2].strip().lower() == opp_lower:
-                toks[2] = anon_label
-                out_lines.append("|".join(toks))
-                continue
-            if cmd in ("j", "l", "n", "J", "L", "N") and len(toks) >= 3 and opp_lower in toks[2].lower():
-                toks[2] = f"☆{anon_label}"
-                out_lines.append("|".join(toks))
-                continue
-            if cmd in ("c", "c:") and len(toks) >= 4:
-                speaker_idx = 3 if cmd == "c:" else 2
-                if speaker_idx < len(toks) and opp_lower in toks[speaker_idx].lower():
-                    toks[speaker_idx] = f"☆{anon_label}"
-                    out_lines.append("|".join(toks))
-                    continue
-            if cmd in ("", "raw", "uhtml", "uhtmlchange", "html", "inactive", "inactiveoff", "message") and len(toks) >= 3:
-                for idx in range(2, len(toks)):
-                    if opp_lower in toks[idx].lower():
-                        toks[idx] = pat.sub(anon_label, toks[idx])
-                out_lines.append("|".join(toks))
-                continue
-        elif opp_lower in ln.lower() or (opp_slug and f"/users/{opp_slug}" in ln.lower()):
-            cleaned = pat.sub(anon_label, ln)
-            if pat_slug is not None and "/users/" in cleaned.lower():
-                cleaned = re.sub(rf"/users/{re.escape(opp_slug)}", "/users/showdown-opponent", cleaned, flags=re.IGNORECASE)
-            out_lines.append(cleaned)
-            continue
-        out_lines.append(ln)
-    return "\n".join(out_lines)
 
 
 def extract_protocol_log(raw_input: str) -> Tuple[str, str]:
@@ -519,7 +556,8 @@ def parse_showdown_replay(
     trainer_1_ots_sets: Optional[Dict[str, ParsedPokemon]] = None,
     trainer_2_ots_sets: Optional[Dict[str, ParsedPokemon]] = None,
     game_index: int = 1,
-    anonymize_opponent: bool = False,
+    pov_nicknames: Optional[Sequence[str] | str] = None,
+    strict_pov: bool = False,
 ) -> ParsedReplay:
     """Parse an official Showdown `.html` or pipe-protocol replay into per-turn snapshots
     and lossless empirical Speed, Damage, and HP-tick observations for Bo1/Bo3 SP inference.
@@ -532,15 +570,13 @@ def parse_showdown_replay(
     lines = [ln.strip() for ln in log_text.splitlines() if ln.strip()]
     wire_game_num = extract_wire_game_number(log_text)
 
-    species_map, moves_map, items_map, abilities_map, move_meta_map = _build_duckdb_name_lookups()
-
     wire_players: Dict[str, str] = {}
     wire_elos: Dict[str, Optional[int]] = {}
     raw_rating_by_name: Dict[str, int] = {}
-    format_name = "[Gen 9 Champions] VGC 2026 Reg M-C (Bo3)"
+    format_name = "[Gen 9 Champions] VGC 2026 Reg M-D"
     winner: Optional[str] = None
 
-    # Pass 1: identify player names, Elo ratings & format
+    # Pass 1: identify player names, Elo ratings & format BEFORE building DuckDB lookups
     for ln in lines:
         if not ln.startswith("|"):
             continue
@@ -562,16 +598,35 @@ def parse_showdown_replay(
         elif cmd == "win" and len(toks) >= 3:
             winner = toks[2].strip()
 
+    species_map, moves_map, items_map, abilities_map, move_meta_map = _build_duckdb_name_lookups()
+
     left_name = wire_players.get(_WIRE_LEFT, "Trainer A")
     right_name = wire_players.get(_WIRE_RIGHT, "Trainer B")
 
-    pov_wire = _WIRE_LEFT
+    combined_nicks = parse_nickname_list(pov_nicknames)
     if pov_trainer:
-        pt = pov_trainer.strip().lower()
-        if right_name.lower() == pt or pt in right_name.lower():
-            pov_wire = _WIRE_RIGHT
-        elif left_name.lower() == pt or pt in left_name.lower():
-            pov_wire = _WIRE_LEFT
+        for tok in parse_nickname_list(pov_trainer):
+            if tok.lower() not in {n.lower() for n in combined_nicks}:
+                combined_nicks.append(tok)
+
+    if strict_pov:
+        pov_wire = resolve_pov_wire_strict(wire_players, combined_nicks, game_index=game_index)
+    else:
+        pov_wire = _WIRE_LEFT
+        if combined_nicks:
+            nick_set = {n.lower() for n in combined_nicks}
+            if right_name.strip().lower() in nick_set and left_name.strip().lower() not in nick_set:
+                pov_wire = _WIRE_RIGHT
+            elif left_name.strip().lower() in nick_set and right_name.strip().lower() not in nick_set:
+                pov_wire = _WIRE_LEFT
+            else:
+                for pt in nick_set:
+                    if pt in right_name.lower() and pt not in left_name.lower():
+                        pov_wire = _WIRE_RIGHT
+                        break
+                    if pt in left_name.lower() and pt not in right_name.lower():
+                        pov_wire = _WIRE_LEFT
+                        break
     opp_wire = _WIRE_RIGHT if pov_wire == _WIRE_LEFT else _WIRE_LEFT
 
     t1_raw_name = wire_players.get(pov_wire, "trainer_1")
@@ -579,15 +634,11 @@ def parse_showdown_replay(
     t1_elo = wire_elos.get(pov_wire) or raw_rating_by_name.get(t1_raw_name.lower())
     t2_elo = wire_elos.get(opp_wire) or raw_rating_by_name.get(t2_raw_name.lower())
 
-    t2_display_name = format_showdown_opponent_label(t2_elo) if anonymize_opponent else t2_raw_name
-    if anonymize_opponent and winner and winner.strip().lower() == t2_raw_name.strip().lower():
-        winner = t2_display_name
-
     def wire_to_trainer(w: str) -> str:
         return "trainer_1" if w == pov_wire else "trainer_2"
 
     team_1 = ParsedTeam(trainer_name=t1_raw_name)
-    team_2 = ParsedTeam(trainer_name=t2_display_name)
+    team_2 = ParsedTeam(trainer_name=t2_raw_name)
     teams = {"trainer_1": team_1, "trainer_2": team_2}
     db_sets_map = {
         "trainer_1": trainer_1_ots_sets or {},
@@ -798,7 +849,6 @@ def parse_showdown_replay(
     turns: List[TurnSnapshot] = []
     cur_turn_snap: Optional[TurnSnapshot] = None
     in_upkeep_phase = False
-    started = False
 
     def set_slot_action(tid: str, sl: str, action: RecordedSlotAction) -> None:
         if cur_turn_snap is None:
@@ -817,12 +867,100 @@ def parse_showdown_replay(
             existing.used_mega = True
 
     pending_mega_slot: Dict[Tuple[str, str], bool] = {}
+    revealed_clues: Dict[str, Dict[str, Dict[str, Any]]] = {
+        "trainer_1": {},
+        "trainer_2": {},
+    }
+    item_consumed_turn: Dict[Tuple[str, str], int] = {}
+
+    def _record_revealed(
+        tid: str,
+        mon: Optional[ParsedPokemon],
+        *,
+        item: Optional[str] = None,
+        ability: Optional[str] = None,
+        move: Optional[str] = None,
+        mega_form: bool = False,
+        set_current_item: bool = True,
+    ) -> None:
+        if mon is None:
+            return
+        base_key = _norm_id(mon.base_species or mon.species)
+        entry = revealed_clues[tid].setdefault(
+            base_key,
+            {
+                "species": mon.base_species or mon.species,
+                "base_species": mon.base_species or mon.species,
+                "item": None,
+                "ability": None,
+                "moves": [],
+                "mega_form": False,
+            },
+        )
+        if item:
+            if not entry["item"]:
+                entry["item"] = item
+            if not mon.initial_item:
+                mon.initial_item = item
+            if set_current_item and not mon.item and (tid, base_key) not in item_consumed_turn:
+                mon.item = item
+        if ability:
+            if not mon.is_mega:
+                if not entry["ability"]:
+                    entry["ability"] = ability
+                if not mon.ability:
+                    mon.ability = ability
+            elif not mon.ability:
+                mon.ability = ability
+        if move and move not in ("Struggle", "Recharge"):
+            if move not in entry["moves"] and len(entry["moves"]) < 4:
+                entry["moves"].append(move)
+        if mega_form:
+            entry["mega_form"] = True
+
+    def _resolve_holder_mon(
+        toks_line: List[str], prefer_of: bool = True
+    ) -> Tuple[Optional[str], Optional[ParsedPokemon]]:
+        ident_raw = ""
+        if prefer_of:
+            of_tok = next((t for t in toks_line[3:] if t.startswith("[of] ")), "")
+            if of_tok:
+                ident_raw = of_tok.split("[of]", 1)[1].strip()
+        if not ident_raw and len(toks_line) >= 3 and ":" in toks_line[2]:
+            ident_raw = toks_line[2].strip()
+        if not ident_raw or ":" not in ident_raw:
+            return None, None
+        w_s, w_sl, w_nick = _extract_slot_ident(ident_raw)
+        if w_s not in (_WIRE_LEFT, _WIRE_RIGHT):
+            return None, None
+        w_tid = wire_to_trainer(w_s)
+        w_sp = active_by_slot[w_tid].get(w_sl) or nick_to_species[w_tid].get(w_nick.lower(), w_nick)
+        return w_tid, teams[w_tid].get_pokemon(w_sp)
 
     for ln in lines:
         if not ln.startswith("|"):
             continue
         toks = ln.split("|")
         cmd = toks[1] if len(toks) > 1 else ""
+
+        # Passively harvest battle-revealed [from] item: / [from] ability: clues on any event line
+        if cmd not in ("showteam", "poke", "chat", "c", "c:", "j", "l", "n", "raw", "html", "uhtml") and len(toks) >= 4:
+            for extra_t in toks[3:]:
+                low_t = extra_t.lower()
+                if low_t.startswith("[from] item:"):
+                    raw_it = extra_t.split("item:", 1)[1].strip()
+                    canon_it = _canonical_db_name(raw_it, items_map)
+                    if canon_it:
+                        h_tid, h_mon = _resolve_holder_mon(toks, prefer_of=True)
+                        if h_tid and h_mon is not None:
+                            _record_revealed(h_tid, h_mon, item=canon_it)
+                elif low_t.startswith("[from] ability:"):
+                    raw_ab = extra_t.split("ability:", 1)[1].strip()
+                    canon_ab = _canonical_db_name(raw_ab, abilities_map)
+                    if canon_ab:
+                        h_tid, h_mon = _resolve_holder_mon(toks, prefer_of=True)
+                        if h_tid and h_mon is not None:
+                            _record_revealed(h_tid, h_mon, ability=canon_ab)
 
         if cmd == "poke" and len(toks) >= 4:
             tid = wire_to_trainer(toks[2].strip())
@@ -858,7 +996,6 @@ def parse_showdown_replay(
                     existing.spread = copy.deepcopy(db_mon.spread)
 
         elif cmd == "start":
-            started = True
             in_upkeep_phase = False
             in_lead_entry_window = True
             switchin_ability_entries.clear()
@@ -976,6 +1113,7 @@ def parse_showdown_replay(
             mon = teams[tid].get_pokemon(sp)
             if mon is not None and ab_name:
                 mon.ability = ab_name
+                _record_revealed(tid, mon, ability=ab_name)
                 _record_ability_entry(tid, sl, mon.species, ab_name)
 
         elif cmd == "-singleturn" and len(toks) >= 4:
@@ -991,6 +1129,9 @@ def parse_showdown_replay(
             pending_mega_slot[(tid, sl)] = True
             mark_slot_mega(tid, sl)
             cur_sp = active_by_slot[tid][sl] or toks[3].strip()
+            mega_mon = teams[tid].get_pokemon(cur_sp)
+            stone_name = _canonical_db_name(toks[4].strip(), items_map) if len(toks) >= 5 and toks[4].strip() else None
+            _record_revealed(tid, mega_mon, item=stone_name, mega_form=True)
             if cur_turn_snap is not None:
                 cur_turn_snap.events.megas.append({"trainer": tid, "species": cur_sp})
 
@@ -1013,6 +1154,7 @@ def parse_showdown_replay(
             if mon is not None:
                 mon.last_move_used = move_name
                 mon.must_recharge = False
+                _record_revealed(tid, mon, move=move_name)
                 if move_name not in mon.moves:
                     mon.moves.append(move_name)
             used_mega = pending_mega_slot.pop((tid, sl), False)
@@ -1406,6 +1548,16 @@ def parse_showdown_replay(
             if cur_turn_snap is not None:
                 cur_turn_snap.events.faints.append({"trainer": tid, "species": sp})
 
+        elif cmd == "-item" and len(toks) >= 4:
+            wire_s, sl, nick = _extract_slot_ident(toks[2])
+            tid = wire_to_trainer(wire_s)
+            rev_item = _canonical_db_name(toks[3].strip(), items_map)
+            is_transferred = any("[from] move:" in t.lower() for t in toks[4:])
+            sp = active_by_slot[tid][sl] or nick_to_species[tid].get(nick.lower(), nick)
+            mon = teams[tid].get_pokemon(sp)
+            if mon is not None and rev_item and not is_transferred:
+                _record_revealed(tid, mon, item=rev_item)
+
         elif cmd == "-enditem" and len(toks) >= 4:
             wire_s, sl, nick = _extract_slot_ident(toks[2])
             tid = wire_to_trainer(wire_s)
@@ -1413,6 +1565,9 @@ def parse_showdown_replay(
             sp = active_by_slot[tid][sl] or nick_to_species[tid].get(nick.lower(), nick)
             mon = teams[tid].get_pokemon(sp)
             if mon is not None:
+                _record_revealed(tid, mon, item=ended_item, set_current_item=False)
+                base_k = _norm_id(mon.base_species or mon.species)
+                item_consumed_turn.setdefault((tid, base_k), cur_turn_num)
                 if ended_item == "Focus Sash" and current_move_ctx is not None:
                     obs_hit = current_move_ctx["obs_by_target"].get((tid, sl))
                     if obs_hit is not None:
@@ -1598,11 +1753,44 @@ def parse_showdown_replay(
                             mon.active_turns += 1
                             mon.used_protect_last_turn = used_protect_this_turn[tid][sl]
 
-    # Backfill full brought 4-mon battle_roster into every turn snapshot so Turn 1..N
-    # have exact ground-truth benches (since we are reviewing a completed replay!).
+    # Build battle-revealed sets (strictly observed moves/items/abilities from the replay log)
+    revealed_sets_out: Dict[str, Dict[str, ParsedPokemon]] = {"trainer_1": {}, "trainer_2": {}}
+    for tid in ("trainer_1", "trainer_2"):
+        for base_k, clue in revealed_clues[tid].items():
+            revealed_sets_out[tid][base_k] = ParsedPokemon(
+                species=clue["species"],
+                base_species=clue["base_species"],
+                item=clue["item"],
+                initial_item=clue["item"],
+                ability=clue["ability"],
+                moves=list(clue["moves"])[:4],
+                is_mega=bool(clue["mega_form"]),
+            )
+
+    # Backfill full brought 4-mon battle_roster AND static battle-revealed moves/items/abilities
+    # into every turn snapshot so Turn 1..N have ground-truth static knowledge without overwriting
+    # turn-consumed items (`mon.item = None` after `-enditem`) or pre-Mega form state.
     for snap in turns:
         snap.battle_state.trainer_1.battle_roster = list(brought_order["trainer_1"])
         snap.battle_state.trainer_2.battle_roster = list(brought_order["trainer_2"])
+        for tid in ("trainer_1", "trainer_2"):
+            side_state = getattr(snap.battle_state, tid)
+            for snap_mon in side_state.pokemon_sets.values():
+                base_k = _norm_id(snap_mon.base_species or snap_mon.species)
+                clue = revealed_clues[tid].get(base_k)
+                if not clue:
+                    continue
+                for mv in clue["moves"]:
+                    if mv not in snap_mon.moves and len(snap_mon.moves) < 4:
+                        snap_mon.moves.append(mv)
+                if clue["item"]:
+                    if not snap_mon.initial_item:
+                        snap_mon.initial_item = clue["item"]
+                    consumed_t = item_consumed_turn.get((tid, base_k), 999999)
+                    if snap_mon.item is None and snap.turn_number <= consumed_t:
+                        snap_mon.item = clue["item"]
+                if clue["ability"] and not snap_mon.ability and not snap_mon.is_mega:
+                    snap_mon.ability = clue["ability"]
     if turns:
         turns[-1].battle_state.speed_observations = list(speed_observations)
         turns[-1].battle_state.damage_observations = list(damage_observations)
@@ -1626,10 +1814,12 @@ def parse_showdown_replay(
         hp_tick_observations=hp_tick_observations,
         trainer_1_showteam_ots=showteam_ots["trainer_1"],
         trainer_2_showteam_ots=showteam_ots["trainer_2"],
+        trainer_1_revealed_sets=revealed_sets_out["trainer_1"],
+        trainer_2_revealed_sets=revealed_sets_out["trainer_2"],
         game_index=game_index,
         raw_trainer_2_name=t2_raw_name,
         trainer_1_elo=t1_elo,
         trainer_2_elo=t2_elo,
         wire_game_number=wire_game_num,
-        is_anonymized_opponent=bool(anonymize_opponent),
+        detected_regulation=detect_regulation_from_format(format_name),
     )

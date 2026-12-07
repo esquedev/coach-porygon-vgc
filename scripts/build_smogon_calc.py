@@ -55,6 +55,7 @@ interface CalcPokemonInput {
   curHP?: number | null;
   curHPPct?: number | null;
   alliesFainted?: number;
+  overrides?: Record<string, any>;
 }
 
 interface CalcSideInput {
@@ -118,6 +119,7 @@ function buildPokemon(spec: CalcPokemonInput): Pokemon {
   if (spec.gender) opts.gender = spec.gender;
   if (spec.status) opts.status = spec.status;
   if (typeof spec.alliesFainted === 'number') opts.alliesFainted = spec.alliesFainted;
+  if (spec.overrides && Object.keys(spec.overrides).length > 0) opts.overrides = spec.overrides;
   const mon = new Pokemon(GEN_CHAMPIONS, spec.species, opts);
   if (typeof spec.curHP === 'number' && spec.curHP > 0) {
     mon.originalCurHP = Math.min(mon.rawStats.hp, Math.max(1, Math.floor(spec.curHP)));
@@ -287,6 +289,12 @@ def main() -> None:
         help="Path to local smogon/damage-calc checkout (cloned automatically if missing).",
     )
     parser.add_argument(
+        "--upstream-ref",
+        type=str,
+        default="master",
+        help="Git branch, tag, or commit SHA on smogon/damage-calc (default: master).",
+    )
+    parser.add_argument(
         "--esbuild",
         type=str,
         default=None,
@@ -295,10 +303,20 @@ def main() -> None:
     args = parser.parse_args()
 
     src_dir = Path(args.source_dir)
+    upstream_ref = str(args.upstream_ref or "master").strip()
     if not (src_dir / "calc" / "src" / "mechanics" / "champions.ts").exists():
-        print(f"[build_smogon_calc] Cloning {UPSTREAM_REPO} into {src_dir}...")
+        print(f"[build_smogon_calc] Cloning {UPSTREAM_REPO} ({upstream_ref}) into {src_dir}...")
         subprocess.run(
-            ["git", "clone", "--depth", "1", UPSTREAM_REPO, str(src_dir)],
+            ["git", "clone", UPSTREAM_REPO, str(src_dir)],
+            check=True,
+        )
+    if upstream_ref:
+        subprocess.run(
+            ["git", "-C", str(src_dir), "fetch", "origin", upstream_ref],
+            check=False,
+        )
+        subprocess.run(
+            ["git", "-C", str(src_dir), "checkout", upstream_ref],
             check=True,
         )
 
