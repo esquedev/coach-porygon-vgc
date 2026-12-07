@@ -696,18 +696,18 @@
 
     const isBo1Mode = state.coachMatchMode === "bo1_cts";
     if ($("lbl-mode-bo1-kicker")) $("lbl-mode-bo1-kicker").textContent = isEs ? "LADDER / PRÁCTICA" : "LADDER / PRACTICE";
-    if ($("lbl-mode-bo1-title")) $("lbl-mode-bo1-title").textContent = isEs ? "Bo1 Closed Sheet (Sin OTS)" : "Bo1 Closed Sheet (CTS)";
+    if ($("lbl-mode-bo1-title")) $("lbl-mode-bo1-title").textContent = "Bo1 Closed Sheet (CTS)";
     if ($("lbl-mode-bo1-desc")) {
       $("lbl-mode-bo1-desc").textContent = isEs
-        ? "1 replay · Infiere y edita objetos, habilidades, movimientos y 66-SP del rival."
-        : "1 replay · Infers and lets you edit opponent items, abilities, moves, and 66-SP.";
+        ? "1 replay · Infiere y edita el set rival (objeto, moves, 66-SP)."
+        : "1 replay · Infer & edit rival items, moves, and 66-SP.";
     }
     if ($("lbl-mode-bo3-kicker")) $("lbl-mode-bo3-kicker").textContent = isEs ? "TORNEO / SERIE" : "TOURNAMENT / SERIES";
-    if ($("lbl-mode-bo3-title")) $("lbl-mode-bo3-title").textContent = isEs ? "Bo3 Open Sheet (Con OTS)" : "Bo3 Open Sheet (OTS)";
+    if ($("lbl-mode-bo3-title")) $("lbl-mode-bo3-title").textContent = "Bo3 Open Sheet (OTS)";
     if ($("lbl-mode-bo3-desc")) {
       $("lbl-mode-bo3-desc").textContent = isEs
-        ? "1 a 3 replays (G1–G3) · Acota el 66-SP rival sobre su hoja abierta."
-        : "1–3 replays (G1–G3) · Pools cross-game damage & speed proofs on open sheets.";
+        ? "1–3 replays (G1–G3) · Acota 66-SP sobre hoja abierta."
+        : "1–3 replays (G1–G3) · Clamp 66-SP on open sheets.";
     }
 
     $("lbl-setup-replay-title").textContent = isEs
@@ -868,68 +868,60 @@
       $("lbl-home-title").textContent = "Coach Porygon VGC";
     }
     if ($("lbl-home-sub")) {
-      $("lbl-home-sub").textContent = isSci
-        ? (isEs
-            ? `Suite analítica para ${homeRegLabel}: hojas offline, cobertura de 18 tipos, Lead Lab 90×90 Nash/QRE y Replay Coach para Bo1 CTS y Bo3 OTS.`
-            : `Analytical suite for ${homeRegLabel}: offline prep sheets, 18-type coverage, 90×90 Nash/QRE Lead Lab, and Replay Coach for Bo1 CTS & Bo3 OTS.`)
-        : (isEs
-            ? `Entrenamiento estructurado para ${homeRegLabel}: cobertura de equipo, hojas móviles, Lead Lab 90×90 y Replay Coach para Bo1 CTS y Bo3 OTS.`
-            : `Structured training for ${homeRegLabel}: team coverage, mobile prep sheets, 90×90 Lead Lab, and Replay Coach for Bo1 CTS & Bo3 OTS.`);
+      $("lbl-home-sub").textContent = isEs
+        ? `Suite VGC para ${homeRegLabel} · Cobertura, Hojas Offline, Lead Lab 90×90 y Replay Coach.`
+        : `${homeRegLabel} VGC Suite · Coverage, Offline Sheets, 90×90 Lead Lab, and Replay Coach.`;
     }
     if ($("lbl-cta1-badge")) $("lbl-cta1-badge").textContent = isEs ? "ETAPA 2 · VELOCIDADES" : "STAGE 2 · SPEED TIERS";
-    if ($("lbl-cta1-title")) $("lbl-cta1-title").textContent = isEs ? "Speed Tiers Dinámicos" : "Dynamic Speed Tiers";
+    if ($("lbl-cta1-title")) $("lbl-cta1-title").textContent = "Speed Tiers";
     if ($("lbl-cta1-desc")) {
       $("lbl-cta1-desc").textContent = isEs
-        ? "Tabla interactiva Nivel 50 frente al Top 50 de DuckDB con Tailwind, Scarf, climas y Megas."
-        : "Interactive Lv.50 speed table vs Top 50 DuckDB with Tailwind, Scarf, weather, and Mega shifts.";
+        ? "Velocidades Lv.50 vs Top 50 con Tailwind, Scarf, climas y Megas."
+        : "Lv.50 speeds vs Top 50 with Tailwind, Scarf, weather, and Megas.";
     }
-    if ($("lbl-cta1-meta")) $("lbl-cta1-meta").textContent = isEs ? "HTML Móvil Autónomo" : "Standalone Mobile HTML";
+    if ($("lbl-cta1-meta")) $("lbl-cta1-meta").textContent = isEs ? "HTML Móvil" : "Mobile HTML";
 
     if ($("lbl-cta2-badge")) $("lbl-cta2-badge").textContent = isEs ? "ETAPA 2 · DAÑO SMOGON" : "STAGE 2 · SMOGON DAMAGE";
     if ($("lbl-cta2-title")) $("lbl-cta2-title").textContent = isEs ? "Matriz de Daño y KOs" : "Damage & KO Matrix";
     if ($("lbl-cta2-desc")) {
       $("lbl-cta2-desc").textContent = isEs
-        ? "Rangos exactos OHKO/2HKO de 16 rolls en 5 climas × 5 campos exportables en un clic."
-        : "Exact 16-roll OHKO/2HKO benchmarks across 5 weathers × 5 terrains in one portable HTML.";
+        ? "16 rolls exactos OHKO/2HKO en 5 climas × 5 campos."
+        : "16-roll OHKO/2HKO benchmarks across 5 weathers × 5 terrains.";
     }
-    if ($("lbl-cta2-meta")) $("lbl-cta2-meta").textContent = isEs ? "Smogon Champions · HTML Móvil" : "Smogon Champions · Mobile HTML";
+    if ($("lbl-cta2-meta")) $("lbl-cta2-meta").textContent = isEs ? "Smogon Champions · HTML" : "Smogon Champions · HTML";
 
     if ($("lbl-cta3-badge")) $("lbl-cta3-badge").textContent = isEs ? "ETAPA 4 · BO1 CTS & BO3 OTS" : "STAGE 4 · BO1 CTS & BO3 OTS";
     if ($("lbl-cta3-title")) $("lbl-cta3-title").textContent = "Replay Coach";
     if ($("lbl-cta3-desc")) {
       $("lbl-cta3-desc").textContent = isSci
         ? (isEs
-            ? "Flujos separados para Bo1 CTS y series Bo3 OTS con auditoría Nash, IEDS, QRE y CVaR₁₀."
-            : "Dedicated Bo1 CTS and Bo3 OTS workflows audited under Nash, strict IEDS, QRE, and CVaR₁₀.")
+            ? "Auditoría Nash, IEDS, QRE y CVaR₁₀ en Bo1 CTS y Bo3 OTS."
+            : "Nash, strict IEDS, QRE, and CVaR₁₀ audits for Bo1 CTS & Bo3 OTS.")
         : (isEs
-            ? "Flujos separados para Bo1 Closed Sheet (editor visual rival) y series Bo3 Open Sheet con auto-pausa."
-            : "Dedicated Bo1 Closed-Sheet (visual rival builder) and Bo3 Open-Sheet flows with synced review.");
+            ? "Auditoría turno a turno en Bo1 CTS y series Bo3 OTS."
+            : "Turn-by-turn Bo1 CTS and Bo3 OTS coaching synced with Showdown.");
     }
-    if ($("lbl-cta3-meta")) $("lbl-cta3-meta").textContent = isEs ? "Bo1 CTS · Bo3 OTS · HUD Táctico" : "Bo1 CTS · Bo3 OTS · Tactical HUD";
+    if ($("lbl-cta3-meta")) $("lbl-cta3-meta").textContent = isEs ? "Bo1 CTS · Bo3 OTS · HUD" : "Bo1 CTS · Bo3 OTS · HUD";
 
     if ($("lbl-cta4-badge")) $("lbl-cta4-badge").textContent = isEs ? "ETAPA 3 · TEAM PREVIEW" : "STAGE 3 · TEAM PREVIEW";
     if ($("lbl-cta4-title")) $("lbl-cta4-title").textContent = "Lead Lab 90×90";
     if ($("lbl-cta4-desc")) {
-      $("lbl-cta4-desc").textContent = isSci
-        ? (isEs
-            ? "Resuelve en GPU/CPU la matriz factorizada de 15×15 leads × 6×6 bancas para el equilibrio de Turno 1."
-            : "Solves the factored 15×15 leads × 6×6 benches Turn-1 matrix on GPU/CPU for equilibrium brings.")
-        : (isEs
-            ? "Simula los 15×15 pares de apertura y sus bancas para definir tu plan de Team Preview."
-            : "Simulates all 15×15 lead pairs and bench combinations to lock in your Team Preview plan.");
+      $("lbl-cta4-desc").textContent = isEs
+        ? "Simula 15×15 leads y 6×6 bancas para optimizar el Turno 1."
+        : "Simulates 15×15 leads × 6×6 benches for optimal Turn-1 plans.";
     }
     if ($("lbl-cta4-meta")) $("lbl-cta4-meta").textContent = "Heatmap 15×15 · Playbook · Vault";
 
     if ($("lbl-cta5-badge")) $("lbl-cta5-badge").textContent = isEs ? "ETAPA 5 · TELEMETRÍA" : "STAGE 5 · TELEMETRY";
-    if ($("lbl-cta5-title")) $("lbl-cta5-title").textContent = isEs ? "Analítica de Partidas" : "Match & Session Analytics";
+    if ($("lbl-cta5-title")) $("lbl-cta5-title").textContent = isEs ? "Analítica" : "Analytics";
     if ($("lbl-cta5-desc")) {
       $("lbl-cta5-desc").textContent = isSci
         ? (isEs
-            ? "Unifica partidas Bo1 CTS y Bo3 OTS: precisión Nash, pérdida media de utilidad, CVaR₁₀ y fases."
-            : "Unifies Bo1 CTS & Bo3 OTS games: Nash accuracy, mean regret, CVaR₁₀ exposure, and phase leaks.")
+            ? "Precisión Nash, arrepentimiento medio, CVaR₁₀ y fases."
+            : "Nash accuracy, mean regret, CVaR₁₀ exposure, and phase leaks.")
         : (isEs
-            ? "Unifica partidas Bo1 CTS y Bo3 OTS por equipo: Win Rate, precisión, leads y errores por fase."
-            : "Unifies Bo1 CTS & Bo3 OTS matches per team: Win Rate, accuracy trend, leads, and phase leaks.");
+            ? "Win Rate, precisión, leads y errores por fase (Bo1 / Bo3)."
+            : "Win Rate, accuracy, leads, and phase leaks (Bo1 / Bo3).");
     }
     if ($("lbl-cta5-meta")) $("lbl-cta5-meta").textContent = isEs ? "DuckDB + CSV · Filtro Bo1 / Bo3" : "DuckDB + CSV · Bo1 / Bo3 Filter";
 
@@ -1033,8 +1025,8 @@
     }
     if ($("lbl-qa-modal-desc")) {
       $("lbl-qa-modal-desc").textContent = isEs
-        ? "Consulta stats de la Pokédex, uso de torneos, cualquiera de tus equipos guardados, telemetría global o estrategia general VGC."
-        : "Query Pokédex stats, tournament usage, any saved team, global Bo1/Bo3 telemetry, or general VGC strategy.";
+        ? "Pokédex, uso meta, equipos guardados y telemetría en vivo (DuckDB)."
+        : "Live Pokédex, meta usage, saved teams, and telemetry (DuckDB).";
     }
     if ($("opt-qa-scope-all")) $("opt-qa-scope-all").textContent = isEs ? "Todo DuckDB" : "All DuckDB";
     if ($("opt-qa-scope-team")) $("opt-qa-scope-team").textContent = isEs ? "Equipo Activo" : "Active Team";
@@ -1053,8 +1045,8 @@
     }
     if ($("lbl-cta6-desc")) {
       $("lbl-cta6-desc").textContent = isEs
-        ? "Inspecciona stats Nivel 50 (Base y Mega), resistencias de 18 tipos con habilidades, roles y amenazas meta."
-        : "Inspect Lv.50 stats (Base & Mega), ability-aware 18-type resistances, role checklist, and meta threats.";
+        ? "Stats Lv.50 (Base/Mega), 18 tipos con habilidades y amenazas meta."
+        : "Lv.50 stats (Base/Mega), ability-aware 18-type chart, and meta threats.";
     }
     if ($("lbl-cta6-meta")) {
       $("lbl-cta6-meta").textContent = isEs
@@ -1065,12 +1057,12 @@
       $("lbl-cta7-badge").textContent = isEs ? "ETAPA 1 · BASE DE EQUIPOS" : "STAGE 1 · TEAM DATABASE";
     }
     if ($("lbl-cta7-title")) {
-      $("lbl-cta7-title").textContent = isEs ? "Equipos Propios y Rivales" : "Own & Rival Teams";
+      $("lbl-cta7-title").textContent = isEs ? "Equipos y Rivales" : "Teams & Rivals";
     }
     if ($("lbl-cta7-desc")) {
       $("lbl-cta7-desc").textContent = isEs
-        ? "Guarda tus equipos 66-SP y hojas rivales de Showdown en DuckDB para cargarlos en cualquier herramienta."
-        : "Store your 66-SP teams and Showdown rival sheets locally in DuckDB for 1-click access across tools.";
+        ? "Equipos 66-SP propios y hojas rivales en DuckDB."
+        : "Your 66-SP rosters and Showdown rival sheets in DuckDB.";
     }
     if ($("lbl-cta7-meta")) {
       $("lbl-cta7-meta").textContent = isEs
@@ -1091,8 +1083,8 @@
     }
     if ($("lbl-tdb-sub")) {
       $("lbl-tdb-sub").textContent = isEs
-        ? "Gestiona tus equipos propios y hojas rivales de Showdown localmente por regulación, arquetipo o Elo."
-        : "Manage your own rosters and Showdown rival sheets locally by regulation, archetype, or Elo.";
+        ? "Equipos propios y rivales por regulación, arquetipo o Elo."
+        : "Own and rival rosters by regulation, archetype, or Elo.";
     }
     if ($("btn-tdb-back")) $("btn-tdb-back").textContent = "← Hub";
     if ($("btn-tdb-toggle-import")) $("btn-tdb-toggle-import").textContent = isEs ? "+ Importar Equipo" : "+ Import Team";
@@ -1138,8 +1130,8 @@
     }
     if ($("lbl-llm-modal-desc")) {
       $("lbl-llm-modal-desc").textContent = isEs
-        ? "Conecta un modelo Ollama local para notas de turno y chat general con acceso SQL de solo lectura a DuckDB."
-        : "Connect a local Ollama model for concise turn notes and general VGC chat with read-only DuckDB SQL access.";
+        ? "Notas de turno y chat general conectados a DuckDB (solo lectura)."
+        : "Turn notes and general VGC chat connected to read-only DuckDB.";
     }
     if ($("lbl-llm-endpoint")) {
       $("lbl-llm-endpoint").textContent = isEs
@@ -1268,18 +1260,18 @@
     }
     if ($("lbl-prep-empty-sub")) {
       $("lbl-prep-empty-sub").textContent = isEs
-        ? "Calcula velocidades Nivel 50 y rangos de 16 rolls con Smogon Champions (5 climas × 5 campos) en un archivo HTML portátil."
-        : "Computes Lv.50 speeds and 16-roll Smogon Champions damage ranges (5 weathers × 5 terrains) into one portable HTML.";
+        ? "Velocidades Lv.50 y 16 rolls de daño Smogon en un HTML portátil."
+        : "Lv.50 speeds and 16-roll Smogon damage calcs in one portable HTML.";
     }
     if ($("lbl-analytics-modal-title")) {
       $("lbl-analytics-modal-title").textContent = isEs
-        ? "Analítica de Partidas y Telemetría"
-        : "Match & Session Analytics";
+        ? "Analítica de Partidas"
+        : "Match Analytics";
     }
     if ($("lbl-analytics-sub")) {
       $("lbl-analytics-sub").textContent = isEs
-        ? "Telemetría unificada de partidas Bo1 CTS y series Bo3 OTS por equipo en DuckDB y CSV."
-        : "Unified Bo1 CTS & Bo3 OTS match telemetry per team across DuckDB and CSV.";
+        ? "Métricas unificadas Bo1 CTS y Bo3 OTS (DuckDB + CSV)."
+        : "Unified Bo1 CTS & Bo3 OTS metrics (DuckDB + CSV).";
     }
     if ($("analytics-new-team-input")) {
       $("analytics-new-team-input").placeholder = isEs ? "Nueva carpeta..." : "New folder...";
@@ -2159,17 +2151,17 @@
     }
     if ($("lbl-dropzone-title")) {
       $("lbl-dropzone-title").textContent = isBo1
-        ? (isEs ? "Arrastra tu Replay Bo1 Closed Sheet (.html, .log, .txt)" : "Drop your Bo1 Closed-Sheet Replay (.html, .log, .txt)")
-        : (isEs ? "Arrastra 1 a 3 Replays de Serie Bo3 OTS (.html, .log, .txt)" : "Drop 1 to 3 Bo3 OTS Replay files (.html, .log, .txt)");
+        ? (isEs ? "Arrastra tu Replay Bo1 (.html, .log, .txt)" : "Drop Bo1 Replay (.html, .log, .txt)")
+        : (isEs ? "Arrastra 1–3 Replays Bo3 (.html, .log, .txt)" : "Drop 1–3 Bo3 Replays (.html, .log, .txt)");
     }
     if ($("lbl-dropzone-sub")) {
       $("lbl-dropzone-sub").textContent = isBo1
         ? (isEs
-            ? "Infiere los Pokémon del rival con pistas + DuckDB y abre el editor nativo CTS de objetos, movimientos y 66 SP."
-            : "Infers opponent sets from replay clues + DuckDB meta and opens the native CTS item, move, and 66-SP builder.")
+            ? "Infiere los sets del rival para editarlos antes de auditar."
+            : "Infers rival sets for quick editing before auditing.")
         : (isEs
-            ? "Combina las partidas G1–G3 sobre la hoja abierta (|showteam| u OTS) para acotar el 66-SP rival."
-            : "Pools G1–G3 damage and speed observations against the opponent's open team sheet to clamp 66-SP bounds.");
+            ? "Combina G1–G3 sobre la hoja abierta para acotar 66-SP."
+            : "Pools G1–G3 proofs against the rival open team sheet.");
     }
     if ($("lbl-pick-file")) {
       $("lbl-pick-file").textContent = isBo1
@@ -7341,7 +7333,27 @@
   }
 
   function miniSpriteImg(spName, spritesMap) {
-    const rec = spritesMap && spritesMap[spName];
+    if (!spritesMap || !spName) return "";
+    let rec = spritesMap[spName];
+    if (!rec) {
+      const clean = String(spName).split(",")[0].replace(/\s*\([MF]\)\s*$/i, "").trim();
+      rec = spritesMap[clean];
+      if (!rec && clean.includes("-")) {
+        const parts = clean.split("-");
+        for (let i = parts.length - 1; i >= 1 && !rec; i--) {
+          rec = spritesMap[parts.slice(0, i).join("-")];
+        }
+      }
+      if (!rec) {
+        const normTarget = clean.toLowerCase().replace(/[^a-z0-9]/g, "");
+        for (const [k, v] of Object.entries(spritesMap)) {
+          if (k.toLowerCase().replace(/[^a-z0-9]/g, "") === normTarget) {
+            rec = v;
+            break;
+          }
+        }
+      }
+    }
     const url = rec && rec.sprite_url;
     if (!url) return "";
     return `<img class="ll-mini-spr" src="${escapeHtml(url)}" alt="${escapeHtml(spName)}" title="${escapeHtml(spName)}" loading="lazy" />`;

@@ -162,16 +162,33 @@ def get_sprite_lookup() -> Dict[str, Dict[str, str]]:
 
 
 def resolve_sprite_urls(species: Optional[str], item: Optional[str] = None) -> Dict[str, Optional[str]]:
-    """Resolve local `/assets/...` sprite URLs for a Pokémon species and optional held item."""
+    """Resolve local `/assets/...` sprite URLs for a Pokémon species (including Showdown aliases) and item."""
     lut = get_sprite_lookup()
     sp_map = lut["species"]
     it_map = lut["items"]
     sp_raw = (species or "").strip()
-    sp_url = (
-        sp_map.get(sp_raw)
-        or sp_map.get(_norm_slug(sp_raw))
-        or sp_map.get(_canon_species(sp_raw))
-    )
+    sp_url: Optional[str] = None
+    if sp_raw:
+        # Strip Showdown wire/paste tails like ", L50, M", "(M)", "(F)"
+        sp_clean = re.sub(r"\s*\([MF]\)\s*$", "", sp_raw.split(",")[0].strip(), flags=re.IGNORECASE).strip()
+        candidates: List[str] = [sp_raw, sp_clean]
+        # Convert "Mega Charizard Y" / "Mega Heatran" -> "Charizard-Mega-Y" / "Heatran-Mega"
+        m_mega = re.match(r"^mega\s+(.+?)(?:\s+([xyz]))?$", sp_clean, flags=re.IGNORECASE)
+        if m_mega:
+            mega_fmt = f"{m_mega.group(1).strip()}-Mega" + (f"-{m_mega.group(2).upper()}" if m_mega.group(2) else "")
+            candidates.append(mega_fmt)
+        # Progressive hyphen-prefix fallbacks (e.g. Squawkabilly-Blue-Plumage -> Squawkabilly-Blue -> Squawkabilly,
+        # Tatsugiri-Curly -> Tatsugiri, Indeedee-M -> Indeedee, Maushold-Three -> Maushold, Toxtricity-Amped -> Toxtricity)
+        parts = [p for p in sp_clean.split("-") if p]
+        for cut in range(len(parts) - 1, 0, -1):
+            candidates.append("-".join(parts[:cut]))
+        candidates.append(_canon_species(sp_clean))
+        for cand in candidates:
+            hit = sp_map.get(cand) or sp_map.get(_norm_slug(cand))
+            if hit:
+                sp_url = hit
+                break
+
     it_raw = (item or "").strip()
     it_url = (
         (it_map.get(it_raw) or it_map.get(_norm_slug(it_raw)))

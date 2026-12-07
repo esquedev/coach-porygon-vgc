@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
+import re
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -277,16 +278,28 @@ def load_slug_map() -> Dict[str, Dict[str, str]]:
 
 
 def load_sprite_base64(species_name: str) -> str:
-    """Resolve a Pokémon's local PNG via `assets/slug_map.json` and return a Base64 data URI."""
+    """Resolve a Pokémon's local PNG via `assets/slug_map.json` (with Showdown form alias fallbacks) as a Base64 URI."""
     key = (species_name or "").strip()
     if key in _BASE64_SPRITE_CACHE:
         return _BASE64_SPRITE_CACHE[key]
 
     smap = load_slug_map()["species"]
-    rel = smap.get(key) or smap.get(_norm_key(key))
-    if not rel and "-Mega" in key:
-        base_only = key.split("-Mega")[0]
-        rel = smap.get(base_only) or smap.get(_norm_key(base_only))
+    clean = re.sub(r"\s*\([MF]\)\s*$", "", key.split(",")[0].strip(), flags=re.IGNORECASE).strip()
+    candidates: List[str] = [key, clean]
+    m_mega = re.match(r"^mega\s+(.+?)(?:\s+([xyz]))?$", clean, flags=re.IGNORECASE)
+    if m_mega:
+        candidates.append(f"{m_mega.group(1).strip()}-Mega" + (f"-{m_mega.group(2).upper()}" if m_mega.group(2) else ""))
+    parts = [p for p in clean.split("-") if p]
+    for cut in range(len(parts) - 1, 0, -1):
+        candidates.append("-".join(parts[:cut]))
+    if "-Mega" in clean:
+        candidates.append(clean.split("-Mega")[0])
+
+    rel: Optional[str] = None
+    for cand in candidates:
+        rel = smap.get(cand) or smap.get(_norm_key(cand))
+        if rel:
+            break
 
     if rel:
         img_path = REPO_ROOT / rel.lstrip("/")
