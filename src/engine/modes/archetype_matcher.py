@@ -71,11 +71,26 @@ class ArchetypeMatchupPlan:
 
 
 class TournamentArchetypeMatcher:
-    """Matches team modes and lead combinations against Regulation M-C archetypes."""
+    """Matches team modes and lead combinations against Champions archetypes."""
 
     def __init__(self, registry: Optional[VGCDataRegistry] = None) -> None:
-        self.registry: VGCDataRegistry = registry or get_registry()
-        self._archetypes = self._init_archetypes()
+        self._pinned_registry: Optional[VGCDataRegistry] = registry
+        self._archetypes_by_reg: Dict[str, List[TournamentArchetype]] = {}
+
+    @property
+    def registry(self) -> VGCDataRegistry:
+        """Return pinned or active-regulation `VGCDataRegistry`."""
+        return self._pinned_registry or get_registry()
+
+    @property
+    def _archetypes(self) -> List[TournamentArchetype]:
+        """Return lazy-cached canonical archetypes for the active regulation."""
+        reg_key = str(getattr(self.registry, "regulation", "reg_mc"))
+        cached = self._archetypes_by_reg.get(reg_key)
+        if cached is None:
+            cached = self._init_archetypes()
+            self._archetypes_by_reg[reg_key] = cached
+        return cached
 
     def _init_archetypes(self) -> List[TournamentArchetype]:
         """Initializes canonical Regulation M-C archetypes strictly from legal Pokédex species."""

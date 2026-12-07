@@ -31,8 +31,6 @@ DEFAULT_MOVE_PRIORITIES: Dict[str, int] = {
     "Protect": 4,
     "Detect": 4,
     "Endure": 4,
-    "Magic Coat": 4,
-    "Snatch": 4,
     "King's Shield": 4,
     "Spiky Shield": 4,
     "Baneful Bunker": 4,
@@ -59,13 +57,10 @@ DEFAULT_MOVE_PRIORITIES: Dict[str, int] = {
     "Accelerock": 1,
     "Water Shuriken": 1,
     "Baby-Doll Eyes": 1,
-    # -1
-    "Vital Throw": -1,
     # -3
     "Focus Punch": -3,
     # -4
     "Avalanche": -4,
-    "Revenge": -4,
     # -5
     "Counter": -5,
     "Mirror Coat": -5,
@@ -74,30 +69,34 @@ DEFAULT_MOVE_PRIORITIES: Dict[str, int] = {
     "Dragon Tail": -6,
     "Roar": -6,
     "Whirlwind": -6,
-    "Teleport": -6,
     # -7
     "Trick Room": -7,
 }
 
-_CACHED_MOVE_PRIORITIES: Optional[Dict[str, int]] = None
-_CACHED_STATUS_MOVES: Optional[Set[str]] = None
-_CACHED_MEGA_STONES: Optional[Set[str]] = None
-_CACHED_STONE_TO_MEGA: Optional[Dict[str, str]] = None
-_CACHED_BASE_TO_MEGA: Optional[Dict[str, str]] = None
-_CACHED_PIVOT_MOVES: Optional[Set[str]] = None
-_CACHED_PROTECT_MOVES: Optional[Set[str]] = None
+_PARSER_CATALOG_BY_REG: Dict[
+    str, Tuple[Dict[str, str], Dict[str, str], Set[str], Set[str]]
+] = {}
+_MOVE_PRIO_BY_REG: Dict[str, Dict[str, int]] = {}
+_STATUS_MOVES_BY_REG: Dict[str, Set[str]] = {}
+_MEGA_STONES_BY_REG: Dict[str, Set[str]] = {}
+
+
+def _current_parser_reg_key() -> str:
+    """Return normalized active regulation identifier for parser catalog caches."""
+    try:
+        from engine.db_registry import get_active_regulation, normalize_regulation_id
+
+        return normalize_regulation_id(get_active_regulation())
+    except Exception:
+        return "reg_mc"
 
 
 def _load_duckdb_parser_catalogs() -> Tuple[Dict[str, str], Dict[str, str], Set[str], Set[str]]:
     """Load Mega Stone mappings, pivot moves, and stalling/protect moves from DuckDB `VGCDataRegistry`."""
-    global _CACHED_STONE_TO_MEGA, _CACHED_BASE_TO_MEGA, _CACHED_PIVOT_MOVES, _CACHED_PROTECT_MOVES
-    if (
-        _CACHED_STONE_TO_MEGA is not None
-        and _CACHED_BASE_TO_MEGA is not None
-        and _CACHED_PIVOT_MOVES is not None
-        and _CACHED_PROTECT_MOVES is not None
-    ):
-        return _CACHED_STONE_TO_MEGA, _CACHED_BASE_TO_MEGA, _CACHED_PIVOT_MOVES, _CACHED_PROTECT_MOVES
+    reg_key = _current_parser_reg_key()
+    cached = _PARSER_CATALOG_BY_REG.get(reg_key)
+    if cached is not None:
+        return cached
 
     stone_to_mega: Dict[str, str] = {}
     base_to_mega: Dict[str, str] = {}
@@ -124,7 +123,7 @@ def _load_duckdb_parser_catalogs() -> Tuple[Dict[str, str], Dict[str, str], Set[
     try:
         from engine.db_registry import get_registry
 
-        reg = get_registry()
+        reg = get_registry(reg_key)
         for row in reg.query(
             "SELECT name, baseSpecies, requiredItem FROM pokedex WHERE requiredItem IS NOT NULL;"
         ):
@@ -150,18 +149,17 @@ def _load_duckdb_parser_catalogs() -> Tuple[Dict[str, str], Dict[str, str], Set[
     except Exception:
         pass
 
-    _CACHED_STONE_TO_MEGA = stone_to_mega
-    _CACHED_BASE_TO_MEGA = base_to_mega
-    _CACHED_PIVOT_MOVES = pivot_moves
-    _CACHED_PROTECT_MOVES = protect_moves
-    return stone_to_mega, base_to_mega, pivot_moves, protect_moves
+    bundle = (stone_to_mega, base_to_mega, pivot_moves, protect_moves)
+    _PARSER_CATALOG_BY_REG[reg_key] = bundle
+    return bundle
 
 
 def _load_move_priorities() -> Dict[str, int]:
     """Load move priorities from the in-memory DuckDB `moves` view via `VGCDataRegistry`."""
-    global _CACHED_MOVE_PRIORITIES, _CACHED_STATUS_MOVES
-    if _CACHED_MOVE_PRIORITIES is not None:
-        return _CACHED_MOVE_PRIORITIES
+    reg_key = _current_parser_reg_key()
+    cached = _MOVE_PRIO_BY_REG.get(reg_key)
+    if cached is not None:
+        return cached
 
     priorities = dict(DEFAULT_MOVE_PRIORITIES)
     status_moves: Set[str] = {
@@ -188,7 +186,7 @@ def _load_move_priorities() -> Dict[str, int]:
     try:
         from engine.db_registry import get_registry
 
-        rows = get_registry().query("SELECT name, priority, category FROM moves;")
+        rows = get_registry(reg_key).query("SELECT name, priority, category FROM moves;")
         for row in rows:
             name = row.get("name")
             prio = row.get("priority", 0)
@@ -200,32 +198,35 @@ def _load_move_priorities() -> Dict[str, int]:
     except Exception:
         pass
 
-    _CACHED_MOVE_PRIORITIES = priorities
-    _CACHED_STATUS_MOVES = status_moves
-    return _CACHED_MOVE_PRIORITIES
+    _MOVE_PRIO_BY_REG[reg_key] = priorities
+    _STATUS_MOVES_BY_REG[reg_key] = status_moves
+    return priorities
 
 
 def _is_known_status_move(move_name: str) -> bool:
     """Return True if `move_name` is a Status-category move in DuckDB."""
-    if _CACHED_STATUS_MOVES is None:
+    reg_key = _current_parser_reg_key()
+    if reg_key not in _STATUS_MOVES_BY_REG:
         _load_move_priorities()
-    return bool(_CACHED_STATUS_MOVES and move_name in _CACHED_STATUS_MOVES)
+    status_moves = _STATUS_MOVES_BY_REG.get(reg_key)
+    return bool(status_moves and move_name in status_moves)
 
 
 def _is_mega_stone(item_name: Optional[str]) -> bool:
-    """Return True strictly if `item_name` is a Regulation M-C Mega Stone in DuckDB `pokedex.requiredItem`."""
+    """Return True strictly if `item_name` is a legal Mega Stone in DuckDB `pokedex.requiredItem`."""
     if not item_name:
         return False
     clean = item_name.strip()
     if clean.lower() == "white herb":
         return False
-    global _CACHED_MEGA_STONES
-    if _CACHED_MEGA_STONES is None:
-        stones: Set[str] = set()
+    reg_key = _current_parser_reg_key()
+    stones = _MEGA_STONES_BY_REG.get(reg_key)
+    if stones is None:
+        stones = set()
         try:
             from engine.db_registry import get_registry
 
-            rows = get_registry().query(
+            rows = get_registry(reg_key).query(
                 "SELECT DISTINCT requiredItem FROM pokedex WHERE requiredItem IS NOT NULL;"
             )
             for r in rows:
@@ -234,9 +235,9 @@ def _is_mega_stone(item_name: Optional[str]) -> bool:
                     stones.add(req.lower())
         except Exception:
             pass
-        _CACHED_MEGA_STONES = stones
+        _MEGA_STONES_BY_REG[reg_key] = stones
 
-    if _CACHED_MEGA_STONES and clean.lower() in _CACHED_MEGA_STONES:
+    if stones and clean.lower() in stones:
         return True
     return bool(re.match(r"^[A-Za-z]+ite(?:\s+[XYZ])?$", clean))
 
@@ -464,7 +465,7 @@ def parse_showdown_chat_log(
             m = re.search(r"Game\s+(\d+)\s+of", line)
             if m:
                 battle.game_number = int(m.group(1))
-        if line.startswith("[Gen 9") or "Reg M-C" in line:
+        if line.startswith("[Gen 9") or "Reg M-C" in line or "Reg M-D" in line:
             battle.format = line
 
     # 2. Extract Trainer Names

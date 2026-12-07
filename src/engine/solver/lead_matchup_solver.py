@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from engine.db_registry import get_active_regulation, use_regulation
 from engine.game_rules import TYPE_CHART
 from engine.inference.tournament_db import (
     TournamentUsageRepository,
@@ -155,6 +156,42 @@ _SOUND_MOVES_FALLBACK = frozenset(
 )
 
 
+# Named solver & preset configuration constants (eliminates magic numbers)
+LEAD_LAB_DEFAULT_RNG_SAMPLES: int = 32
+LEAD_LAB_DEFAULT_CAP_STAY: int = 20
+LEAD_LAB_DEFAULT_CAP_SWITCH: int = 4
+LEAD_LAB_DEFAULT_BENCH_RESIDUAL_WEIGHT: float = 0.15
+LEAD_LAB_DEFAULT_RISK_LAMBDA: float = 0.25
+LEAD_LAB_DEFAULT_RNG_SEED: int = 42
+LEAD_LAB_DEFAULT_TILE_SIZE: int = 20
+LEAD_LAB_DEFAULT_QRE_BETA: float = 4.0
+LEAD_LAB_LP_FUTURE_TIMEOUT_S: float = 45.0
+
+LEAD_LAB_PRESET_CONFIGS: Dict[str, Dict[str, int]] = {
+    "fast": {
+        "rng_cuda": 16,
+        "rng_cpu": 8,
+        "cap_stay": 16,
+        "cap_switch_per_mon": 3,
+        "tile_size": 16,
+    },
+    "balanced": {
+        "rng_cuda": 32,
+        "rng_cpu": 12,
+        "cap_stay": 20,
+        "cap_switch_per_mon": 4,
+        "tile_size": 20,
+    },
+    "tournament": {
+        "rng_cuda": 48,
+        "rng_cpu": 16,
+        "cap_stay": 24,
+        "cap_switch_per_mon": 5,
+        "tile_size": 20,
+    },
+}
+
+
 @dataclass(frozen=True)
 class LeadMatchupConfig:
     """Configuration parameters for the Factored `90 × 90` Turn-1 Lead & Bring Lab.
@@ -175,13 +212,13 @@ class LeadMatchupConfig:
     """
 
     preset: str = "balanced"
-    num_rng_samples: int = 32
-    cap_stay: int = 20
-    cap_switch_per_mon: int = 4
-    bench_residual_weight: float = 0.15
-    risk_aversion_lambda: float = 0.25
-    rng_seed: int = 42
-    tile_size: int = 20
+    num_rng_samples: int = LEAD_LAB_DEFAULT_RNG_SAMPLES
+    cap_stay: int = LEAD_LAB_DEFAULT_CAP_STAY
+    cap_switch_per_mon: int = LEAD_LAB_DEFAULT_CAP_SWITCH
+    bench_residual_weight: float = LEAD_LAB_DEFAULT_BENCH_RESIDUAL_WEIGHT
+    risk_aversion_lambda: float = LEAD_LAB_DEFAULT_RISK_LAMBDA
+    rng_seed: int = LEAD_LAB_DEFAULT_RNG_SEED
+    tile_size: int = LEAD_LAB_DEFAULT_TILE_SIZE
     device: Optional[str] = None
     compute_mode: str = "auto"
     require_explicit_spreads: bool = True
@@ -196,6 +233,8 @@ class LeadMatchupConfig:
     ) -> "LeadMatchupConfig":
         """Construct a hardware-aware configuration from `'fast'`, `'balanced'`, or `'tournament'`."""
         clean = str(preset or "balanced").strip().lower()
+        if clean not in LEAD_LAB_PRESET_CONFIGS:
+            clean = "balanced"
         clean_mode = str(compute_mode or "auto").strip().lower()
         if clean_mode not in ("auto", "hybrid", "gpu_only", "cpu_parallel"):
             clean_mode = "auto"
@@ -206,34 +245,13 @@ class LeadMatchupConfig:
                 or (device is None and HAS_TORCH and torch.cuda.is_available())
             )
         )
-        if clean == "fast":
-            return cls(
-                preset="fast",
-                num_rng_samples=16 if use_cuda else 8,
-                cap_stay=16,
-                cap_switch_per_mon=3,
-                tile_size=16,
-                device=device,
-                compute_mode=clean_mode,
-                require_explicit_spreads=require_explicit_spreads,
-            )
-        if clean == "tournament":
-            return cls(
-                preset="tournament",
-                num_rng_samples=48 if use_cuda else 16,
-                cap_stay=24,
-                cap_switch_per_mon=5,
-                tile_size=20,
-                device=device,
-                compute_mode=clean_mode,
-                require_explicit_spreads=require_explicit_spreads,
-            )
+        spec = LEAD_LAB_PRESET_CONFIGS[clean]
         return cls(
-            preset="balanced",
-            num_rng_samples=32 if use_cuda else 12,
-            cap_stay=20,
-            cap_switch_per_mon=4,
-            tile_size=20,
+            preset=clean,
+            num_rng_samples=spec["rng_cuda"] if use_cuda else spec["rng_cpu"],
+            cap_stay=spec["cap_stay"],
+            cap_switch_per_mon=spec["cap_switch_per_mon"],
+            tile_size=spec["tile_size"],
             device=device,
             compute_mode=clean_mode,
             require_explicit_spreads=require_explicit_spreads,
@@ -742,7 +760,13 @@ _LEAD_MP_WORKERS: int = 0
 
 
 def _init_lead_cpu_worker_process(omp_threads: int) -> None:
-    """Initialize a persistent Zero-GIL CPU `LeadMatchupSolver` inside a worker subprocess."""
+    """Initialize thread limits for a persistent Zero-GIL CPU worker subprocess.
+
+    `_PROC_LEAD_SOLVER` is lazily constructed only when `_eval_lead_cell_in_worker_process`
+    is invoked (i.e. `cpu_parallel` mode). In Hybrid CUDA mode, worker subprocesses execute
+    pure-NumPy/SciPy HiGHS LPs (`_assemble_lead_pair_cell_from_payoffs`), avoiding redundant
+    DuckDB and PyTorch compiler initialization across worker processes.
+    """
     global _PROC_LEAD_SOLVER, _PROC_LEAD_POOL_CACHE
     if HAS_TORCH:
         try:
@@ -750,7 +774,7 @@ def _init_lead_cpu_worker_process(omp_threads: int) -> None:
         except Exception:
             pass
     _PROC_LEAD_POOL_CACHE = {}
-    _PROC_LEAD_SOLVER = LeadMatchupSolver(device="cpu")
+    _PROC_LEAD_SOLVER = None
 
 
 def _eval_lead_cell_in_worker_process(
@@ -760,36 +784,38 @@ def _eval_lead_cell_in_worker_process(
     lead_1_idx: int,
     lead_2_idx: int,
     cfg: LeadMatchupConfig,
+    regulation: str = "reg_mc",
 ) -> Dict[str, Any]:
     """Evaluate one `(lead_1_idx, lead_2_idx)` cell inside an isolated Zero-GIL CPU worker process."""
     global _PROC_LEAD_SOLVER
-    if _PROC_LEAD_SOLVER is None:
-        _PROC_LEAD_SOLVER = LeadMatchupSolver(device="cpu")
-    cache_key = (t1_paste, t2_paste, bool(require_explicit_spreads))
-    cached = _PROC_LEAD_POOL_CACHE.get(cache_key)
-    if cached is None:
-        if len(_PROC_LEAD_POOL_CACHE) >= 2:
-            _PROC_LEAD_POOL_CACHE.clear()
-        pool_trainer_1 = _PROC_LEAD_SOLVER._precompile_team_pool(
-            t1_paste, trainer_id="trainer_1", require_explicit_spreads=require_explicit_spreads
+    with use_regulation(regulation):
+        if _PROC_LEAD_SOLVER is None:
+            _PROC_LEAD_SOLVER = LeadMatchupSolver(device="cpu")
+        cache_key = (regulation, t1_paste, t2_paste, bool(require_explicit_spreads))
+        cached = _PROC_LEAD_POOL_CACHE.get(cache_key)
+        if cached is None:
+            if len(_PROC_LEAD_POOL_CACHE) >= 2:
+                _PROC_LEAD_POOL_CACHE.clear()
+            pool_trainer_1 = _PROC_LEAD_SOLVER._precompile_team_pool(
+                t1_paste, trainer_id="trainer_1", require_explicit_spreads=require_explicit_spreads
+            )
+            pool_trainer_2 = _PROC_LEAD_SOLVER._precompile_team_pool(
+                t2_paste, trainer_id="trainer_2", require_explicit_spreads=require_explicit_spreads
+            )
+            pr12, pr21 = _PROC_LEAD_SOLVER._compute_pairwise_pressure(pool_trainer_1, pool_trainer_2)
+            cached = (pool_trainer_1, pool_trainer_2, pr12, pr21)
+            _PROC_LEAD_POOL_CACHE[cache_key] = cached
+        pool_t1, pool_t2, pressure_12, pressure_21 = cached
+        return _PROC_LEAD_SOLVER._evaluate_lead_pair_factored(
+            pool_t1=pool_t1,
+            pool_t2=pool_t2,
+            lead_1_idx=lead_1_idx,
+            lead_2_idx=lead_2_idx,
+            pressure_12=pressure_12,
+            pressure_21=pressure_21,
+            config=cfg,
+            cancel_event=None,
         )
-        pool_trainer_2 = _PROC_LEAD_SOLVER._precompile_team_pool(
-            t2_paste, trainer_id="trainer_2", require_explicit_spreads=require_explicit_spreads
-        )
-        pr12, pr21 = _PROC_LEAD_SOLVER._compute_pairwise_pressure(pool_trainer_1, pool_trainer_2)
-        cached = (pool_trainer_1, pool_trainer_2, pr12, pr21)
-        _PROC_LEAD_POOL_CACHE[cache_key] = cached
-    pool_t1, pool_t2, pressure_12, pressure_21 = cached
-    return _PROC_LEAD_SOLVER._evaluate_lead_pair_factored(
-        pool_t1=pool_t1,
-        pool_t2=pool_t2,
-        lead_1_idx=lead_1_idx,
-        lead_2_idx=lead_2_idx,
-        pressure_12=pressure_12,
-        pressure_21=pressure_21,
-        config=cfg,
-        cancel_event=None,
-    )
 
 
 def _get_lead_cpu_process_pool(num_workers: int, omp_threads: int) -> Any:
@@ -800,7 +826,11 @@ def _get_lead_cpu_process_pool(num_workers: int, omp_threads: int) -> Any:
     import multiprocessing as _mp
 
     with _LEAD_MP_LOCK:
-        if _LEAD_MP_EXECUTOR is not None and _LEAD_MP_WORKERS == num_workers:
+        if (
+            _LEAD_MP_EXECUTOR is not None
+            and not getattr(_LEAD_MP_EXECUTOR, "_broken", False)
+            and _LEAD_MP_WORKERS == num_workers
+        ):
             return _LEAD_MP_EXECUTOR
         if _LEAD_MP_EXECUTOR is not None:
             try:
@@ -836,8 +866,8 @@ class LeadMatchupSolver:
         repo: Optional[TournamentUsageRepository] = None,
         device: Optional[str] = None,
     ) -> None:
-        self.repo: TournamentUsageRepository = repo or get_tournament_repository()
-        self.turn_compiler: TurnStateCompiler = TurnStateCompiler(repo=self.repo)
+        self._pinned_repo: Optional[TournamentUsageRepository] = repo
+        self.turn_compiler: TurnStateCompiler = TurnStateCompiler(repo=repo)
         if device is None:
             self.device_str: str = "cuda" if (HAS_TORCH and torch.cuda.is_available()) else "cpu"
         else:
@@ -851,12 +881,17 @@ class LeadMatchupSolver:
         if HAS_TORCH and hasattr(self.sm, "device"):
             self.device_str = str(self.sm.device)
         self.tensor_compiler: ShowdownTensorCompiler = ShowdownTensorCompiler(
-            registry=self.repo.registry,
+            registry=repo.registry if repo is not None else None,
             backend=self.backend,
             device=self.device_str,
         )
         self._cpu_pool_lock = threading.Lock()
         self._cpu_worker_solvers: Dict[int, "LeadMatchupSolver"] = {}
+
+    @property
+    def repo(self) -> TournamentUsageRepository:
+        """Return pinned or active-regulation `TournamentUsageRepository`."""
+        return self._pinned_repo or get_tournament_repository()
 
     def _get_cpu_worker_solver(self, worker_idx: int) -> "LeadMatchupSolver":
         """Return a cached thread-local CPU `LeadMatchupSolver` for `worker_idx` (zero cold-init overhead)."""
@@ -865,7 +900,7 @@ class LeadMatchupSolver:
         with self._cpu_pool_lock:
             ws = self._cpu_worker_solvers.get(worker_idx)
             if ws is None:
-                ws = LeadMatchupSolver(repo=self.repo, device="cpu")
+                ws = LeadMatchupSolver(repo=self._pinned_repo, device="cpu")
                 self._cpu_worker_solvers[worker_idx] = ws
             return ws
 
@@ -1509,6 +1544,11 @@ class LeadMatchupSolver:
             `LeadMatchupResult` containing global Nash brings, counter-leads, and `15 × 15 × (6 × 6)` data.
         """
         t_start = time.perf_counter()
+        active_reg = (
+            self._pinned_repo.registry.regulation
+            if self._pinned_repo is not None
+            else get_active_regulation()
+        )
         cfg = config or LeadMatchupConfig.from_preset("balanced", device=self.device_str)
 
         pool_t1 = self._precompile_team_pool(
@@ -1551,6 +1591,8 @@ class LeadMatchupSolver:
         import concurrent.futures as _cf
         import os as _os
         from engine.solver.hybrid_scheduler import (
+            HybridPipelineConfig,
+            halve_superbatch_on_oom,
             resolve_gpu_superbatch_bounds,
             resolve_worker_topology,
         )
@@ -1567,6 +1609,10 @@ class LeadMatchupSolver:
         num_gpu_workers = int(topo.get("gpu_workers", 1 if use_gpu else 0)) if use_gpu else 0
         num_cpu_workers = int(topo["cpu_workers"])
         threads_per_cpu = int(topo.get("threads_per_cpu_worker") or 2)
+        pipeline_cfg = HybridPipelineConfig(
+            max_superbatch_cells=9,
+            cpu_lp_workers=min(6, max(1, int(_os.cpu_count() or 6))),
+        )
         sb_bounds = (
             resolve_gpu_superbatch_bounds(
                 num_mc_samples=cfg.num_rng_samples,
@@ -1575,7 +1621,10 @@ class LeadMatchupSolver:
             if use_gpu
             else {"gpu_superbatch_cells": 1, "gpu_thread_budget": 65536}
         )
-        m_batch = max(1, int(sb_bounds["gpu_superbatch_cells"]))
+        m_batch = min(
+            int(pipeline_cfg.max_superbatch_cells),
+            max(1, int(sb_bounds["gpu_superbatch_cells"])),
+        )
 
         gpu_stream_tag = f"{gpu_hw_name} ({num_gpu_workers}S)" if num_gpu_workers > 1 else gpu_hw_name
         hw_name = (
@@ -1600,12 +1649,12 @@ class LeadMatchupSolver:
                 if use_mp_cpu
                 else None
             )
-            if mp_pool is None:
+            if not use_gpu and mp_pool is None:
                 for wi in range(max(1, num_cpu_workers)):
                     self._get_cpu_worker_solver(wi)
 
             prev_threads = int(torch.get_num_threads()) if HAS_TORCH else None
-            if HAS_TORCH and num_cpu_workers >= 1 and mp_pool is None:
+            if HAS_TORCH and not use_gpu and num_cpu_workers >= 1 and mp_pool is None:
                 try:
                     torch.set_num_threads(threads_per_cpu)
                 except Exception:
@@ -1629,14 +1678,6 @@ class LeadMatchupSolver:
                             claimed_pairs.add(cand)
                             initial_gpu_pairs.append(cand)
                             break
-                # Pre-claim 1 right-end cell per CPU worker at t=0 so CPU workers never create a late tail stall
-                for wi in range(num_cpu_workers):
-                    if len(pair_q) <= max(4, m_batch * 2):
-                        break
-                    cand_r = pair_q.pop()
-                    if cand_r not in claimed_pairs:
-                        claimed_pairs.add(cand_r)
-                        initial_cpu_pairs[wi] = cand_r
 
             def _record_completed_cell(
                 l1_i: int,
@@ -1682,243 +1723,279 @@ class LeadMatchupSolver:
                     )
 
             def _gpu_superbatch_producer() -> None:
-                own_lp_pool = mp_pool is None
-                lp_pool: Any = (
-                    _cf.ThreadPoolExecutor(max_workers=max(2, num_cpu_workers or 2))
-                    if own_lp_pool
-                    else mp_pool
-                )
-                pending_lp_futs: Any = _deque()
-                pre_q: Any = _deque(initial_gpu_pairs)
-                gpu_cell_counter = 0
-                cur_m_batch = m_batch
+                with use_regulation(active_reg):
+                    own_lp_pool = mp_pool is None
+                    lp_pool: Any = (
+                        _cf.ThreadPoolExecutor(max_workers=max(2, num_cpu_workers or 2))
+                        if own_lp_pool
+                        else mp_pool
+                    )
+                    pending_lp_futs: Any = _deque()
+                    pre_q: Any = _deque(initial_gpu_pairs)
+                    gpu_cell_counter = 0
+                    cpu_cell_counter = 0
+                    dual_end_counter = 0
+                    cur_m_batch = m_batch
 
-                def _drain_lps(block_all: bool = False) -> None:
-                    while pending_lp_futs:
-                        if not block_all and not pending_lp_futs[0][0].done():
-                            break
-                        fut_item, f_l1, f_l2, f_lbl = pending_lp_futs.popleft()
-                        cell_out = fut_item.result()
-                        if cancel_event is not None and cancel_event.is_set():
-                            return
-                        _record_completed_cell(f_l1, f_l2, cell_out, f_lbl, gpu_hw_name)
+                    def _drain_lps(block_all: bool = False) -> None:
+                        while pending_lp_futs:
+                            if not block_all and not pending_lp_futs[0][0].done():
+                                break
+                            fut_item, f_l1, f_l2, f_lbl, lp_args = pending_lp_futs.popleft()
+                            try:
+                                cell_out = fut_item.result(timeout=LEAD_LAB_LP_FUTURE_TIMEOUT_S)
+                            except Exception:
+                                cell_out = _assemble_lead_pair_cell_from_payoffs(*lp_args)
+                            if cancel_event is not None and cancel_event.is_set():
+                                return
+                            hw_for_cell = cpu_hw_name if str(f_lbl).startswith("CPU-W") else gpu_hw_name
+                            _record_completed_cell(f_l1, f_l2, cell_out, f_lbl, hw_for_cell)
 
-                try:
+                    try:
+                        while True:
+                            if cancel_event is not None and cancel_event.is_set():
+                                return
+                            batch_items: List[Tuple[int, int, str]] = []
+                            with q_lock:
+                                while len(batch_items) < cur_m_batch:
+                                    cand_pair: Optional[Tuple[int, int]] = None
+                                    w_lbl = "GPU"
+                                    if pre_q:
+                                        cand_pair = pre_q.popleft()
+                                        lane_idx = gpu_cell_counter % max(1, num_gpu_workers)
+                                        w_lbl = "GPU" if lane_idx == 0 else f"GPU-S{lane_idx + 1}"
+                                        gpu_cell_counter += 1
+                                    else:
+                                        pop_from_tail = bool(
+                                            num_cpu_workers > 0 and (dual_end_counter % 2 == 0)
+                                        )
+                                        dual_end_counter += 1
+                                        if pop_from_tail:
+                                            while pair_q:
+                                                c_p = pair_q.pop()
+                                                if c_p not in claimed_pairs:
+                                                    claimed_pairs.add(c_p)
+                                                    cand_pair = c_p
+                                                    break
+                                            if cand_pair is not None:
+                                                cpu_idx = cpu_cell_counter % num_cpu_workers
+                                                w_lbl = f"CPU-W{cpu_idx + 1}"
+                                                cpu_cell_counter += 1
+                                        else:
+                                            while pair_q:
+                                                c_p = pair_q.popleft()
+                                                if c_p not in claimed_pairs:
+                                                    claimed_pairs.add(c_p)
+                                                    cand_pair = c_p
+                                                    break
+                                            if cand_pair is not None:
+                                                lane_idx = gpu_cell_counter % max(1, num_gpu_workers)
+                                                w_lbl = "GPU" if lane_idx == 0 else f"GPU-S{lane_idx + 1}"
+                                                gpu_cell_counter += 1
+                                    if cand_pair is None:
+                                        break
+                                    batch_items.append((cand_pair[0], cand_pair[1], w_lbl))
+
+                            if not batch_items:
+                                break
+
+                            try:
+                                prepped = [
+                                    (
+                                        l1_i,
+                                        l2_i,
+                                        w_lbl,
+                                        self._prepare_lead_pair_fused_tensors(
+                                            pool_t1, pool_t2, l1_i, l2_i, cfg
+                                        ),
+                                    )
+                                    for (l1_i, l2_i, w_lbl) in batch_items
+                                ]
+
+                                def _run_superbatch(
+                                    sub_prepped: Sequence[Tuple[int, int, str, Any]],
+                                    seed_shift: int,
+                                ) -> List[Tuple[int, int, str, np.ndarray, np.ndarray, Dict[str, Any]]]:
+                                    max_b1 = max(item[3][0].shape[0] for item in sub_prepped)
+                                    max_b2 = max(item[3][0].shape[1] for item in sub_prepped)
+                                    n_b = len(sub_prepped)
+                                    F_sup = np.zeros((n_b * max_b1, max_b2, FIELD_DIM), dtype=np.float32)
+                                    P_sup = np.zeros((n_b * max_b1, max_b2, ROSTER_SLOTS, MON_DIM), dtype=np.float32)
+                                    M_sup = np.zeros((n_b * max_b1, max_b2, ROSTER_SLOTS, MOVES_PER_MON, MOVE_DIM), dtype=np.float32)
+                                    C1_sup = np.zeros((n_b * max_b1, max_b2, 2), dtype=np.int64)
+                                    C2_sup = np.zeros((n_b * max_b1, max_b2, 2), dtype=np.int64)
+                                    slices_info = []
+                                    for bi, (l1_i, l2_i, w_lbl, (fc, pc, mc, c1c, c2c, meta)) in enumerate(sub_prepped):
+                                        b1, b2 = fc.shape[0], fc.shape[1]
+                                        r0 = bi * max_b1
+                                        F_sup[r0 : r0 + b1, :b2] = fc
+                                        P_sup[r0 : r0 + b1, :b2] = pc
+                                        M_sup[r0 : r0 + b1, :b2] = mc
+                                        C1_sup[r0 : r0 + b1, :b2] = c1c
+                                        C2_sup[r0 : r0 + b1, :b2] = c2c
+                                        slices_info.append((l1_i, l2_i, w_lbl, r0, b1, b2, meta))
+
+                                    ctx = torch.inference_mode() if (self.backend == "torch" and HAS_TORCH) else _NullContext()
+                                    with ctx:
+                                        step_res = self.sm.step(
+                                            F=torch.from_numpy(F_sup).to(self.device_str),
+                                            P=torch.from_numpy(P_sup).to(self.device_str),
+                                            M_moves=torch.from_numpy(M_sup).to(self.device_str),
+                                            trainer_1_choices=torch.from_numpy(C1_sup).to(self.device_str),
+                                            trainer_2_choices=torch.from_numpy(C2_sup).to(self.device_str),
+                                            num_mc_samples=cfg.num_rng_samples,
+                                            rng_seed=cfg.rng_seed + seed_shift,
+                                            risk_aversion_lambda=cfg.risk_aversion_lambda,
+                                            resolve_lead_entry_abilities=False,
+                                            max_sim_chunk_size=max(64, int(cfg.num_rng_samples)),
+                                            cancel_event=cancel_event,
+                                        )
+                                        u_sup = step_res.stats.risk_adjusted_utility.detach().cpu().numpy().astype(np.float64)
+                                        cv_sup = step_res.stats.cvar_10_utility.detach().cpu().numpy().astype(np.float64)
+                                        del step_res
+
+                                    out_slices = []
+                                    for (l1_i, l2_i, w_lbl, r0, b1, b2, meta) in slices_info:
+                                        out_slices.append(
+                                            (
+                                                l1_i,
+                                                l2_i,
+                                                w_lbl,
+                                                u_sup[r0 : r0 + b1, :b2].copy(),
+                                                cv_sup[r0 : r0 + b1, :b2].copy(),
+                                                meta,
+                                            )
+                                        )
+                                    return out_slices
+
+                                def _run_superbatch_chunk(
+                                    chunk_prepped: Sequence[Tuple[int, int, str, Any]],
+                                ) -> List[Tuple[int, int, str, np.ndarray, np.ndarray, Dict[str, Any]]]:
+                                    first_it = chunk_prepped[0]
+                                    c_seed_shift = (first_it[0] * 31 + first_it[1]) * 101 + 1
+                                    return _run_superbatch(chunk_prepped, c_seed_shift)
+
+                                def _shrink_batch(_old_sz: int, new_sz: int) -> None:
+                                    nonlocal cur_m_batch
+                                    cur_m_batch = max(1, min(cur_m_batch, int(new_sz)))
+
+                                sim_outputs, _oom_splits = halve_superbatch_on_oom(
+                                    prepped,
+                                    _run_superbatch_chunk,
+                                    max_cells=len(prepped),
+                                    oom_min_cells=pipeline_cfg.oom_min_cells,
+                                    on_oom_split=_shrink_batch,
+                                )
+
+                                for (l1_i, l2_i, w_lbl, u_cell, cv_cell, meta) in sim_outputs:
+                                    lp_args = (
+                                        u_cell,
+                                        cv_cell,
+                                        l1_i,
+                                        l2_i,
+                                        meta["n_stay1"],
+                                        meta["n_stay2"],
+                                        meta["r1_global_slice"],
+                                        meta["r2_global_slice"],
+                                        meta["stay1_labels"],
+                                        meta["stay2_labels"],
+                                        meta["sw1_labels_by_mon"],
+                                        meta["sw2_labels_by_mon"],
+                                        meta["turn0_events"],
+                                        pool_t1.leads[l1_i],
+                                        pool_t2.leads[l2_i],
+                                        pool_t1.benches_for_lead[l1_i],
+                                        pool_t2.benches_for_lead[l2_i],
+                                        pool_t1.display_species,
+                                        pool_t2.display_species,
+                                        pressure_12,
+                                        pressure_21,
+                                        cfg.bench_residual_weight,
+                                    )
+                                    fut = lp_pool.submit(
+                                        _assemble_lead_pair_cell_from_payoffs,
+                                        *lp_args,
+                                    )
+                                    pending_lp_futs.append((fut, l1_i, l2_i, w_lbl, lp_args))
+
+                                _drain_lps(block_all=False)
+                            except AnalysisCancelledError:
+                                return
+                            except Exception as exc:
+                                with out_lock:
+                                    worker_errors.append(exc)
+                                return
+
+                        _drain_lps(block_all=True)
+                    except AnalysisCancelledError:
+                        return
+                    except Exception as exc:
+                        with out_lock:
+                            worker_errors.append(exc)
+                    finally:
+                        if own_lp_pool:
+                            try:
+                                lp_pool.shutdown(wait=False, cancel_futures=True)
+                            except Exception:
+                                pass
+
+            def _cpu_lead_worker(worker_idx: int) -> None:
+                with use_regulation(active_reg):
+                    w_label = f"CPU-W{worker_idx + 1}"
+                    w_solver = None if mp_pool is not None else self._get_cpu_worker_solver(worker_idx)
+                    next_cpu_pair: Optional[Tuple[int, int]] = initial_cpu_pairs.get(worker_idx)
                     while True:
                         if cancel_event is not None and cancel_event.is_set():
                             return
-                        batch_items: List[Tuple[int, int, str]] = []
-                        with q_lock:
-                            while len(batch_items) < cur_m_batch:
-                                cand_pair: Optional[Tuple[int, int]] = None
-                                if pre_q:
-                                    cand_pair = pre_q.popleft()
-                                else:
-                                    while pair_q:
-                                        c_p = pair_q.popleft()
-                                        if c_p not in claimed_pairs:
-                                            claimed_pairs.add(c_p)
-                                            cand_pair = c_p
-                                            break
-                                if cand_pair is None:
-                                    break
-                                lane_idx = gpu_cell_counter % max(1, num_gpu_workers)
-                                w_lbl = "GPU" if lane_idx == 0 else f"GPU-S{lane_idx + 1}"
-                                gpu_cell_counter += 1
-                                batch_items.append((cand_pair[0], cand_pair[1], w_lbl))
-
-                        if not batch_items:
-                            break
-
+                        pair_item: Optional[Tuple[int, int]] = next_cpu_pair
+                        next_cpu_pair = None
+                        if pair_item is None:
+                            if use_gpu:
+                                return
+                            with q_lock:
+                                while pair_q:
+                                    cand = pair_q.popleft()
+                                    if cand not in claimed_pairs:
+                                        claimed_pairs.add(cand)
+                                        pair_item = cand
+                                        break
+                        if pair_item is None:
+                            return
+                        l1_i, l2_i = pair_item
                         try:
-                            prepped = [
-                                (
+                            if mp_pool is not None:
+                                fut = mp_pool.submit(
+                                    _eval_lead_cell_in_worker_process,
+                                    trainer_1_paste,
+                                    trainer_2_paste,
+                                    bool(cfg.require_explicit_spreads),
                                     l1_i,
                                     l2_i,
-                                    w_lbl,
-                                    self._prepare_lead_pair_fused_tensors(
-                                        pool_t1, pool_t2, l1_i, l2_i, cfg
-                                    ),
+                                    cfg,
+                                    active_reg,
                                 )
-                                for (l1_i, l2_i, w_lbl) in batch_items
-                            ]
-
-                            def _run_superbatch(
-                                sub_prepped: Sequence[Tuple[int, int, str, Any]],
-                                seed_shift: int,
-                            ) -> List[Tuple[int, int, str, np.ndarray, np.ndarray, Dict[str, Any]]]:
-                                max_b1 = max(item[3][0].shape[0] for item in sub_prepped)
-                                max_b2 = max(item[3][0].shape[1] for item in sub_prepped)
-                                n_b = len(sub_prepped)
-                                F_sup = np.zeros((n_b * max_b1, max_b2, FIELD_DIM), dtype=np.float32)
-                                P_sup = np.zeros((n_b * max_b1, max_b2, ROSTER_SLOTS, MON_DIM), dtype=np.float32)
-                                M_sup = np.zeros((n_b * max_b1, max_b2, ROSTER_SLOTS, MOVES_PER_MON, MOVE_DIM), dtype=np.float32)
-                                C1_sup = np.zeros((n_b * max_b1, max_b2, 2), dtype=np.int64)
-                                C2_sup = np.zeros((n_b * max_b1, max_b2, 2), dtype=np.int64)
-                                slices_info = []
-                                for bi, (l1_i, l2_i, w_lbl, (fc, pc, mc, c1c, c2c, meta)) in enumerate(sub_prepped):
-                                    b1, b2 = fc.shape[0], fc.shape[1]
-                                    r0 = bi * max_b1
-                                    F_sup[r0 : r0 + b1, :b2] = fc
-                                    P_sup[r0 : r0 + b1, :b2] = pc
-                                    M_sup[r0 : r0 + b1, :b2] = mc
-                                    C1_sup[r0 : r0 + b1, :b2] = c1c
-                                    C2_sup[r0 : r0 + b1, :b2] = c2c
-                                    slices_info.append((l1_i, l2_i, w_lbl, r0, b1, b2, meta))
-
-                                ctx = torch.inference_mode() if (self.backend == "torch" and HAS_TORCH) else _NullContext()
-                                with ctx:
-                                    step_res = self.sm.step(
-                                        F=torch.from_numpy(F_sup).to(self.device_str),
-                                        P=torch.from_numpy(P_sup).to(self.device_str),
-                                        M_moves=torch.from_numpy(M_sup).to(self.device_str),
-                                        trainer_1_choices=torch.from_numpy(C1_sup).to(self.device_str),
-                                        trainer_2_choices=torch.from_numpy(C2_sup).to(self.device_str),
-                                        num_mc_samples=cfg.num_rng_samples,
-                                        rng_seed=cfg.rng_seed + seed_shift,
-                                        risk_aversion_lambda=cfg.risk_aversion_lambda,
-                                        resolve_lead_entry_abilities=False,
-                                        max_sim_chunk_size=max(64, int(cfg.num_rng_samples)),
-                                        cancel_event=cancel_event,
-                                    )
-                                    u_sup = step_res.stats.risk_adjusted_utility.detach().cpu().numpy().astype(np.float64)
-                                    cv_sup = step_res.stats.cvar_10_utility.detach().cpu().numpy().astype(np.float64)
-                                    del step_res
-
-                                out_slices = []
-                                for (l1_i, l2_i, w_lbl, r0, b1, b2, meta) in slices_info:
-                                    out_slices.append(
-                                        (
-                                            l1_i,
-                                            l2_i,
-                                            w_lbl,
-                                            u_sup[r0 : r0 + b1, :b2].copy(),
-                                            cv_sup[r0 : r0 + b1, :b2].copy(),
-                                            meta,
-                                        )
-                                    )
-                                return out_slices
-
-                            base_seed_shift = (batch_items[0][0] * 31 + batch_items[0][1]) * 101 + 1
-                            try:
-                                sim_outputs = _run_superbatch(prepped, base_seed_shift)
-                            except RuntimeError as oom_exc:
-                                if "out of memory" not in str(oom_exc).lower():
-                                    raise
-                                if HAS_TORCH and torch.cuda.is_available():
-                                    torch.cuda.empty_cache()
-                                cur_m_batch = 1
-                                sim_outputs = []
-                                for single_item in prepped:
-                                    s_shift = (single_item[0] * 31 + single_item[1]) * 101 + 1
-                                    sim_outputs.extend(_run_superbatch([single_item], s_shift))
-
-                            for (l1_i, l2_i, w_lbl, u_cell, cv_cell, meta) in sim_outputs:
-                                fut = lp_pool.submit(
-                                    _assemble_lead_pair_cell_from_payoffs,
-                                    u_cell,
-                                    cv_cell,
-                                    l1_i,
-                                    l2_i,
-                                    meta["n_stay1"],
-                                    meta["n_stay2"],
-                                    meta["r1_global_slice"],
-                                    meta["r2_global_slice"],
-                                    meta["stay1_labels"],
-                                    meta["stay2_labels"],
-                                    meta["sw1_labels_by_mon"],
-                                    meta["sw2_labels_by_mon"],
-                                    meta["turn0_events"],
-                                    pool_t1.leads[l1_i],
-                                    pool_t2.leads[l2_i],
-                                    pool_t1.benches_for_lead[l1_i],
-                                    pool_t2.benches_for_lead[l2_i],
-                                    pool_t1.display_species,
-                                    pool_t2.display_species,
-                                    pressure_12,
-                                    pressure_21,
-                                    cfg.bench_residual_weight,
+                                cell = fut.result()
+                            else:
+                                assert w_solver is not None
+                                cell = w_solver._evaluate_lead_pair_factored(
+                                    pool_t1=pool_t1,
+                                    pool_t2=pool_t2,
+                                    lead_1_idx=l1_i,
+                                    lead_2_idx=l2_i,
+                                    pressure_12=pressure_12,
+                                    pressure_21=pressure_21,
+                                    config=cfg,
+                                    cancel_event=cancel_event,
                                 )
-                                pending_lp_futs.append((fut, l1_i, l2_i, w_lbl))
-
-                            _drain_lps(block_all=False)
                         except AnalysisCancelledError:
                             return
                         except Exception as exc:
                             with out_lock:
                                 worker_errors.append(exc)
                             return
-
-                    _drain_lps(block_all=True)
-                except AnalysisCancelledError:
-                    return
-                except Exception as exc:
-                    with out_lock:
-                        worker_errors.append(exc)
-                finally:
-                    if own_lp_pool:
-                        try:
-                            lp_pool.shutdown(wait=False, cancel_futures=True)
-                        except Exception:
-                            pass
-
-            def _cpu_lead_worker(worker_idx: int) -> None:
-                w_label = f"CPU-W{worker_idx + 1}"
-                w_solver = None if mp_pool is not None else self._get_cpu_worker_solver(worker_idx)
-                next_cpu_pair: Optional[Tuple[int, int]] = initial_cpu_pairs.get(worker_idx)
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        return
-                    pair_item: Optional[Tuple[int, int]] = next_cpu_pair
-                    next_cpu_pair = None
-                    if pair_item is None:
-                        if use_gpu:
-                            # In Hybrid mode, after finishing its 1 pre-claimed right-end cell at t=0,
-                            # this CPU worker immediately frees the CPU pool to solve the GPU Producer's HiGHS LPs!
+                        if cancel_event is not None and cancel_event.is_set():
                             return
-                        with q_lock:
-                            while pair_q:
-                                cand = pair_q.popleft()
-                                if cand not in claimed_pairs:
-                                    claimed_pairs.add(cand)
-                                    pair_item = cand
-                                    break
-                    if pair_item is None:
-                        return
-                    l1_i, l2_i = pair_item
-                    try:
-                        if mp_pool is not None:
-                            fut = mp_pool.submit(
-                                _eval_lead_cell_in_worker_process,
-                                trainer_1_paste,
-                                trainer_2_paste,
-                                bool(cfg.require_explicit_spreads),
-                                l1_i,
-                                l2_i,
-                                cfg,
-                            )
-                            cell = fut.result()
-                        else:
-                            assert w_solver is not None
-                            cell = w_solver._evaluate_lead_pair_factored(
-                                pool_t1=pool_t1,
-                                pool_t2=pool_t2,
-                                lead_1_idx=l1_i,
-                                lead_2_idx=l2_i,
-                                pressure_12=pressure_12,
-                                pressure_21=pressure_21,
-                                config=cfg,
-                                cancel_event=cancel_event,
-                            )
-                    except AnalysisCancelledError:
-                        return
-                    except Exception as exc:
-                        with out_lock:
-                            worker_errors.append(exc)
-                        return
-                    if cancel_event is not None and cancel_event.is_set():
-                        return
-                    _record_completed_cell(l1_i, l2_i, cell, w_label, cpu_hw_name)
+                        _record_completed_cell(l1_i, l2_i, cell, w_label, cpu_hw_name)
 
             try:
                 workers: List[threading.Thread] = []
@@ -1930,15 +2007,16 @@ class LeadMatchupSolver:
                             daemon=True,
                         )
                     )
-                for wi in range(num_cpu_workers):
-                    workers.append(
-                        threading.Thread(
-                            target=_cpu_lead_worker,
-                            args=(wi,),
-                            name=f"porygon-lead-cpu-{wi + 1}",
-                            daemon=True,
+                else:
+                    for wi in range(num_cpu_workers):
+                        workers.append(
+                            threading.Thread(
+                                target=_cpu_lead_worker,
+                                args=(wi,),
+                                name=f"porygon-lead-cpu-{wi + 1}",
+                                daemon=True,
+                            )
                         )
-                    )
                 for th in workers:
                     th.start()
                 for th in workers:
@@ -1956,7 +2034,7 @@ class LeadMatchupSolver:
 
         # Solve Global 90×90 Zero-Sum Nash Equilibrium LP + Logit QRE
         global_nash = solve_zero_sum_nash(payoff_matrix)
-        global_qre = solve_quantal_response(payoff_matrix, rationality_beta=4.0)
+        global_qre = solve_quantal_response(payoff_matrix, rationality_beta=LEAD_LAB_DEFAULT_QRE_BETA)
 
         p_nash = np.asarray(global_nash.trainer_1_strategy, dtype=np.float64)
         q_nash = np.asarray(global_nash.trainer_2_strategy, dtype=np.float64)

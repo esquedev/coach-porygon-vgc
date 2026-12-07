@@ -13,25 +13,13 @@ if str(SRC_DIR) not in sys.path:
 
 try:
     from engine.parser import (
-        DamageObservation,
-        ParsedBattle,
-        ParsedPokemon,
-        ParsedTeam,
-        SpeedObservation,
         StatSpread,
-        get_move_priority,
         parse_showdown_chat_log,
         parse_showdown_paste,
     )
 except ImportError:
     from src.engine.parser import (
-        DamageObservation,
-        ParsedBattle,
-        ParsedPokemon,
-        ParsedTeam,
-        SpeedObservation,
         StatSpread,
-        get_move_priority,
         parse_showdown_chat_log,
         parse_showdown_paste,
     )

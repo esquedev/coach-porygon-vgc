@@ -163,13 +163,18 @@ class LogicalConstraintEngine:
         tables: Optional[BilinearLookupTables] = None,
     ) -> None:
         """Initialize the constraint engine with in-memory DuckDB registry and bilinear type tables."""
-        self.registry: VGCDataRegistry = registry or get_registry()
+        self._pinned_registry: Optional[VGCDataRegistry] = registry
         self.tables: BilinearLookupTables = tables or build_bilinear_lookup_tables(device="cpu")
         self._type_chart_np: np.ndarray = (
             self.tables.m_type_chart.detach().cpu().numpy()
             if (HAS_TORCH and hasattr(self.tables.m_type_chart, "detach"))
             else np.asarray(self.tables.m_type_chart)
         )
+
+    @property
+    def registry(self) -> VGCDataRegistry:
+        """Return pinned or active-regulation `VGCDataRegistry`."""
+        return self._pinned_registry or get_registry()
 
     @staticmethod
     def _make_result(
@@ -706,8 +711,8 @@ class LogicalConstraintEngine:
             return valid_26, prior_26, risk_26, upside_26
 
         # Hard Mechanical Invariant: Forced Recharge Turn (Hyper Beam, Giga Impact, Blast Burn, etc.)
-        # Pokémon cannot click any move, cannot Mega Evolve, and cannot voluntarily switch out.
-        if user_vec[MonIdx.MUST_RECHARGE] > 0.5:
+        # or Commander inside Dondozo (Tatsugiri cannot act, Mega Evolve, or switch out).
+        if user_vec[MonIdx.MUST_RECHARGE] > 0.5 or user_vec[MonIdx.COMMANDING_FLAG] > 0.5:
             valid_26[0] = 1.0
             prior_26[0] = 1.0
             risk_26[0] = 0.0
@@ -759,6 +764,10 @@ class LogicalConstraintEngine:
         encore_active = 1.0 if user_vec[MonIdx.ENCORE_TURNS] > 0.0 else 0.0
         last_move_idx = int(round(float(user_vec[MonIdx.LAST_MOVE_IDX])))
         choice_lock_idx = int(round(float(user_vec[MonIdx.CHOICE_LOCKED_MOVE])))
+        has_assault_vest = (
+            user_vec[MonIdx.ITEM_ACTIVE] > 0.5
+            and int(round(float(user_vec[MonIdx.ITEM_ID]))) == int(ItemID.ASSAULT_VEST)
+        )
         from .schema_and_tables import FieldOpID as _FopIDInit
         user_has_tantrum = any(
             int(round(float(moves_4[k_m, MoveIdx.FIELD_OP_ID]))) == int(_FopIDInit.STOMPING_TANTRUM)
@@ -791,7 +800,6 @@ class LogicalConstraintEngine:
         )
 
         # Full-OTS pre-checks for Wide Guard, Quick Guard, and Shadow Tag
-        opp_bench_slots = (opp_bench1_slot, opp_bench2_slot)
         opp_all_alive_slots = [
             s for s in (opp_a_slot, opp_b_slot, opp_bench1_slot, opp_bench2_slot)
             if p_np[s, MonIdx.ALIVE_FLAG] > 0.0
@@ -954,7 +962,7 @@ class LogicalConstraintEngine:
                         continue
                     if encore_active > 0.0 and last_move_idx >= 0 and m_idx != last_move_idx:
                         continue
-                    if is_status and taunt_active > 0.0:
+                    if is_status and (taunt_active > 0.0 or has_assault_vest):
                         continue
                     if m_vec[MoveIdx.IS_SOUND_MOVE] > 0.5 and throat_chop_active > 0.0:
                         continue
@@ -1051,6 +1059,18 @@ class LogicalConstraintEngine:
                         if m_type_vec[TYPE_TO_IDX["water"]] > 0.5 and tgt_ab in (
                             AbilityID.WATER_ABSORB,
                             AbilityID.DRY_SKIN,
+                            AbilityID.STORM_DRAIN,
+                        ):
+                            continue
+                        is_burn_status_move = (
+                            is_status
+                            and m_vec[MoveIdx.SEC_STATUS_START + STATUS_TO_IDX["burn"]] > 0.5
+                            and m_vec[MoveIdx.SEC_STATUS_CHANCE] >= 1.0
+                        )
+                        if is_burn_status_move and tgt_ab in (
+                            AbilityID.WATER_VEIL,
+                            AbilityID.WATER_BUBBLE,
+                            AbilityID.THERMAL_EXCHANGE,
                         ):
                             continue
                         if m_type_vec[TYPE_TO_IDX["electric"]] > 0.5 and tgt_ab in (
@@ -1130,7 +1150,7 @@ class LogicalConstraintEngine:
                             (m_type_vec[TYPE_TO_IDX["fire"]] > 0.5 and tgt_ab == AbilityID.FLASH_FIRE)
                             or (
                                 m_type_vec[TYPE_TO_IDX["water"]] > 0.5
-                                and tgt_ab in (AbilityID.WATER_ABSORB, AbilityID.DRY_SKIN)
+                                and tgt_ab in (AbilityID.WATER_ABSORB, AbilityID.DRY_SKIN, AbilityID.STORM_DRAIN)
                             )
                             or (
                                 m_type_vec[TYPE_TO_IDX["electric"]] > 0.5
@@ -1209,7 +1229,11 @@ class LogicalConstraintEngine:
             and user_ab != AbilityID.SHADOW_TAG
         )
 
-        if not is_trapped_by_shadow_tag:
+        is_commanded_dondozo = (
+            user_vec[MonIdx.COMMANDED_FORM] > 0.5
+            and user_ab != AbilityID.COMMANDER
+        )
+        if not is_trapped_by_shadow_tag and not is_commanded_dondozo:
             if p_np[bench1_slot, MonIdx.ALIVE_FLAG] > 0.0:
                 valid_26[CHOICE_SWITCH_BENCH1] = 1.0
                 prior_26[CHOICE_SWITCH_BENCH1] = 0.65
@@ -1241,8 +1265,8 @@ class LogicalConstraintEngine:
         Returns:
             `PrunedSideActionTensorMask` with `[N_valid, 2]` pruned choice pairs.
         """
-        # Lock min_prior_threshold permanently to 0.0 (no heuristic pruning)
-        min_prior_threshold = 0.0
+        # `min_prior_threshold` is intentionally ignored (zero heuristic pruning)
+        _ = min_prior_threshold
         if trainer_id not in ("trainer_1", "trainer_2"):
             raise ValueError(f"trainer_id must be 'trainer_1' or 'trainer_2', got '{trainer_id}'")
 

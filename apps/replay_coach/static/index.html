@@ -8,55 +8,64 @@
 </head>
 <body>
 <div class="app-shell">
-  <!-- Cyber-Tactical Coach Porygon Top Accent Ribbon -->
   <div class="cyber-ribbon" aria-hidden="true"></div>
 
   <!-- Unified Persistent Top Navigation Bar -->
   <header class="topbar">
     <div class="brand-group">
-      <button class="brand-home-btn" id="btn-go-home" type="button" title="Volver al Command Hub de Coach Porygon VGC">
+      <button class="brand-home-btn" id="btn-go-home" type="button" title="Command Hub">
         <span class="porygon-emblem" aria-hidden="true"></span>
         <span class="brand-text-wrap">
           <span class="brand-title">Coach Porygon VGC</span>
-          <span class="brand-sub" id="lbl-brand-sub">REG M-C · TENSOR CORE</span>
+          <span class="brand-sub" id="lbl-brand-sub">REG M-D · TENSOR CORE</span>
         </span>
       </button>
       <span class="hw-chip" id="hw-badge" title="Active compute backend (CUDA GPU or CPU)">...</span>
     </div>
 
-    <!-- Quick Tool Switcher Pills -->
-    <nav class="hub-quick-nav" id="hub-quick-nav" aria-label="Primary tools">
+    <!-- Quick Tool Switcher Pills (Ordered by 5-Stage Training Loop) -->
+    <nav class="hub-quick-nav" aria-label="Primary tools">
+      <button class="hub-nav-pill hub-nav-teal" id="nav-hub-team-db" data-hub-nav="team-db" type="button">
+        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+        <span id="lbl-nav-team-db">Equipos DB</span>
+      </button>
+      <button class="hub-nav-pill hub-nav-violet" id="nav-hub-team-analyzer" data-hub-nav="team-analyzer" type="button">
+        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+        <span id="lbl-nav-team-analyzer">Analizador</span>
+      </button>
       <button class="hub-nav-pill" id="nav-hub-speed" data-hub-nav="speed" type="button">
-        <span class="nav-ico" aria-hidden="true">⚡</span>
+        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
         <span id="lbl-nav-speed">Velocidades</span>
       </button>
       <button class="hub-nav-pill" id="nav-hub-damage" data-hub-nav="damage" type="button">
-        <span class="nav-ico" aria-hidden="true">💥</span>
+        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/></svg>
         <span id="lbl-nav-damage">Daño &amp; KO</span>
       </button>
-      <button class="hub-nav-pill" id="nav-hub-bo3" data-hub-nav="bo3" type="button">
-        <span class="nav-ico" aria-hidden="true">🧠</span>
-        <span id="lbl-nav-bo3">Bo3 Coach</span>
-      </button>
       <button class="hub-nav-pill hub-nav-gold" id="nav-hub-lead-lab" data-hub-nav="lead-lab" type="button">
-        <span class="nav-ico" aria-hidden="true">🎯</span>
+        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
         <span id="lbl-nav-lead-lab">Lead Lab 90×90</span>
       </button>
+      <button class="hub-nav-pill" id="nav-hub-bo3" data-hub-nav="bo3" type="button">
+        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+        <span id="lbl-nav-bo3">Replay Coach</span>
+      </button>
       <button class="hub-nav-pill hub-nav-emerald" id="nav-hub-analytics" data-hub-nav="analytics" type="button">
-        <span class="nav-ico" aria-hidden="true">📊</span>
+        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/></svg>
         <span id="lbl-nav-analytics">Analítica</span>
-      </button>
-      <button class="hub-nav-pill hub-nav-violet" id="nav-hub-md-scout" data-hub-nav="md-scout" type="button">
-        <span class="nav-ico" aria-hidden="true">🔮</span>
-        <span id="lbl-nav-md-scout">Reg M-D</span>
-      </button>
-      <button class="hub-nav-pill hub-nav-teal" id="nav-hub-team-db" data-hub-nav="team-db" type="button">
-        <span class="nav-ico" aria-hidden="true">🗄</span>
-        <span id="lbl-nav-team-db">Equipos DB</span>
       </button>
     </nav>
 
     <div class="topbar-controls">
+      <select id="topbar-active-team-select" class="prep-select-sm active-team-select" title="Active Training Team" aria-label="Active Training Team"></select>
+      <button class="hw-chip coach-qa-pill-btn" id="btn-open-coach-qa" type="button" title="Coach Porygon DuckDB Chat">
+        <svg class="ui-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span id="lbl-topbar-ask-coach">Coach Chat</span>
+      </button>
+      <button class="hw-chip llm-pill-btn" id="llm-status-pill" type="button" title="Local LLM Settings"><span class="llm-dot" id="llm-status-dot"></span><span id="llm-status-label">LLM ...</span></button>
+      <select id="global-regulation-select" class="prep-select-sm" title="Regulation Source of Truth (DuckDB)" aria-label="Active Regulation">
+        <option value="reg_md" selected>Reg M-D</option>
+        <option value="reg_mc">Reg M-C</option>
+      </select>
       <div class="seg-group" aria-label="Language">
         <button class="seg-btn active" id="btn-lang-es" type="button">ES</button>
         <button class="seg-btn" id="btn-lang-en" type="button">EN</button>
@@ -65,29 +74,24 @@
         <button class="seg-btn active" id="btn-style-vgc" type="button">VGC</button>
         <button class="seg-btn" id="btn-style-sci" type="button">Científico</button>
       </div>
-      <button class="btn btn-ghost btn-bug btn-bug-icon" id="btn-open-bug-modal" type="button" title="Reportar Bug / Generar Log Diagnóstico" aria-label="Reportar Bug">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m8 2 1.88 1.88"/>
-          <path d="M14.12 3.88 16 2"/>
+      <button class="btn btn-ghost btn-bug btn-bug-icon" id="btn-open-bug-modal" type="button" title="Diagnostic Log / Bug Report" aria-label="Report Bug">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/>
           <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/>
           <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
-          <path d="M12 20v-9"/>
-          <path d="M6.53 9C4.6 8.8 3 7.1 3 5"/>
-          <path d="M6 13H2"/>
-          <path d="M3 21c0-2.1 1.7-3.9 3.8-4"/>
-          <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/>
-          <path d="M22 13h-4"/>
-          <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
+          <path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/>
+          <path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/>
+          <path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
         </svg>
       </button>
     </div>
   </header>
 
-  <!-- Contextual Bo3 Replay Coach Stepper Sub-Bar (shown only during Bo3 Steps 1–3) -->
+  <!-- Contextual Replay Coach Stepper Sub-Bar (shown during Steps 1–3) -->
   <div class="bo3-stepper-bar" id="bo3-stepper-bar" style="display:none">
     <div class="bo3-stepper-inner">
-      <span class="bo3-stepper-tag" id="lbl-bo3-subtag">🧠 BO3 REPLAY COACH</span>
-      <nav class="stepper" aria-label="Bo3 analysis steps">
+      <span class="bo3-stepper-tag" id="lbl-bo3-subtag">REPLAY COACH</span>
+      <nav class="stepper" aria-label="Replay analysis steps">
         <button class="step-btn active" id="nav-step-setup" data-step="setup" type="button">
           <span class="step-num">1</span>
           <span id="lbl-step-1">Partida y Equipos</span>
@@ -107,140 +111,167 @@
   </div>
 
   <!-- ================================================================== -->
-  <!-- DEFAULT LANDING VIEW: COACH PORYGON VGC CYBER-TACTICAL COMMAND HUB -->
+  <!-- DEFAULT LANDING VIEW: COACH PORYGON VGC COMMAND HUB                -->
   <!-- ================================================================== -->
   <section class="studio-view active" id="view-home">
     <div class="home-wrap">
       <!-- Hero Banner Card -->
       <div class="home-hero-card">
         <div class="home-hero-media">
-          <img class="home-hero-img" src="/assets/coach_porygon_banner.jpg" alt="Coach Porygon VGC Cyber-Tactical Banner" />
+          <img class="home-hero-img" src="/assets/coach_porygon_banner.jpg" alt="Coach Porygon VGC Banner" />
           <div class="home-hero-scrim" aria-hidden="true"></div>
         </div>
         <div class="home-hero-overlay">
           <div class="home-hero-badges">
-            <span class="cyber-pill cyan-pill">POKÉMON CHAMPIONS · REG M-C</span>
+            <span class="cyber-pill cyan-pill" id="home-reg-pill">POKÉMON CHAMPIONS · REG M-D</span>
             <span class="cyber-pill gold-pill" id="home-hw-pill">TENSOR CORE READY</span>
-            <span class="cyber-pill slate-pill" id="home-db-pill">DuckDB OTS</span>
+            <span class="cyber-pill slate-pill" id="home-db-pill">DuckDB</span>
           </div>
-          <h1 class="home-hero-title" id="lbl-home-title">Coach Porygon VGC — Command Hub</h1>
+          <h1 class="home-hero-title" id="lbl-home-title">Coach Porygon VGC</h1>
           <p class="home-hero-sub" id="lbl-home-sub">
-            Suite competitiva local de Regulation M-C: tablas móviles offline Base64, auditoría Bo3 con Equilibrio de Nash / IEDS y Laboratorio Turno 1 de 90×90 modos.
+            Entrenamiento estructurado para Pokémon Champions: análisis de cobertura, hojas de torneo offline, Lead Lab 90×90 y Replay Coach para Bo1 CTS y Bo3 OTS.
           </p>
         </div>
       </div>
 
-      <!-- 4 Interactive CTA Cards (2 × 2 Grid) -->
+      <!-- First-Time Quickstart Strip -->
+      <div class="panel quickstart-strip" id="home-quickstart-banner" style="display:none"></div>
+
+      <!-- Guided 5-Stage VGC Training Loop Roadmap -->
+      <div class="panel training-roadmap-panel" id="home-training-roadmap"></div>
+
+      <!-- 7 Interactive CTA Cards -->
       <div class="home-cta-grid">
-        <!-- Card 1: Speed Tiers Dynamic HTML -->
-        <button class="cta-card cta-cyan" id="cta-card-speed" type="button">
-          <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">⚡</span>
-            <span class="cta-badge" id="lbl-cta1-badge">HTML DINÁMICO · OFFLINE</span>
-          </div>
-          <h2 class="cta-title" id="lbl-cta1-title">Speed Tiers Dinámicos</h2>
-          <p class="cta-desc" id="lbl-cta1-desc">
-            Genera una tabla interactiva de velocidades Lv.50 (31 IVs) contra el Top 50 DuckDB con Tailwind, Icy Wind, Choice Scarf, Unburden, climas y cambios de Mega al instante.
-          </p>
-          <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta1-meta">1-Click HTML móvil Base64 · Cero IA</span>
-            <span class="cta-arrow" aria-hidden="true">Abrir &rarr;</span>
-          </div>
-        </button>
-
-        <!-- Card 2: Damage Calcs Dynamic HTML -->
-        <button class="cta-card cta-magenta" id="cta-card-damage" type="button">
-          <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">💥</span>
-            <span class="cta-badge" id="lbl-cta2-badge">16 ROLLS SMOGON · OFFLINE</span>
-          </div>
-          <h2 class="cta-title" id="lbl-cta2-title">Matriz de Daño &amp; KOs</h2>
-          <p class="cta-desc" id="lbl-cta2-desc">
-            Precalcula todos los rangos OHKO/2HKO exactos de tu equipo con Smogon Champions (5 Climas × 5 Campos × Pantallas) y llévalos en un HTML autónomo al torneo.
-          </p>
-          <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta2-meta">1-Click HTML móvil Base64 · Cero IA</span>
-            <span class="cta-arrow" aria-hidden="true">Abrir &rarr;</span>
-          </div>
-        </button>
-
-        <!-- Card 3: Bo3 Log Coach -->
-        <button class="cta-card cta-indigo" id="cta-card-bo3" type="button">
-          <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">🧠</span>
-            <span class="cta-badge" id="lbl-cta3-badge">TENSOR CORE · BO1 / BO3</span>
-          </div>
-          <h2 class="cta-title" id="lbl-cta3-title">Bo3 Replay Coach</h2>
-          <p class="cta-desc" id="lbl-cta3-desc">
-            Sube 1 a 3 replays de Showdown, deduce el 66-SP rival con límites exactos bloqueados y audita cada turno con el reproductor oficial sincronizado, IEDS, Nash y CVaR₁₀.
-          </p>
-          <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta3-meta">Reproductor Showdown + Explicación VGC/Científica</span>
-            <span class="cta-arrow" aria-hidden="true">Abrir &rarr;</span>
-          </div>
-        </button>
-
-        <!-- Card 4: 90×90 Turn-1 Lead & Bring Lab -->
-        <button class="cta-card cta-gold" id="cta-card-lead-lab" type="button">
-          <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">🎯</span>
-            <span class="cta-badge" id="lbl-cta4-badge">NUEVO · 90×90 (8,100 MODOS)</span>
-          </div>
-          <h2 class="cta-title" id="lbl-cta4-title">Simulador de Leads Turno 1</h2>
-          <p class="cta-desc" id="lbl-cta4-desc">
-            Enfrenta dos equipos de 6 Pokémon (66-SP o OTS + logs Bo3) y simula el Turno 1 para los 15×15 leads × 6×6 bancas en GPU para obtener tu Equilibrio de Nash de Team Preview.
-          </p>
-          <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta4-meta">Heatmap 15×15 en vivo + Drilldown 6×6 + Audit K=128</span>
-            <span class="cta-arrow" aria-hidden="true">Simular &rarr;</span>
-          </div>
-        </button>
-
-        <!-- Card 5: Bo3 Session Analytics & Telemetry -->
-        <button class="cta-card cta-emerald" id="cta-card-analytics" type="button">
-          <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">📊</span>
-            <span class="cta-badge" id="lbl-cta5-badge">TELEMETRÍA LOCAL · CSV POR EQUIPO</span>
-          </div>
-          <h2 class="cta-title" id="lbl-cta5-title">Analítica de Sesiones y Torneos Bo3</h2>
-          <p class="cta-desc" id="lbl-cta5-desc">
-            Crea carpetas por equipo, registra tus partidas auditadas desde Bo3 Coach y sigue tu Win Rate, curva de precisión, errores por fase (Lead / Mid / Endgame) y efectividad por par de Leads.
-          </p>
-          <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta5-meta">Guía paso a paso + Carpetas locales en data/telemetry/</span>
-            <span class="cta-arrow" aria-hidden="true">Explorar &rarr;</span>
-          </div>
-        </button>
-
-        <!-- Card 6: Regulation M-D Meta Scout (Offline Base64 HTML) -->
-        <button class="cta-card cta-violet" id="cta-card-md-scout" type="button">
-          <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">🔮</span>
-            <span class="cta-badge" id="lbl-cta6-badge">PREVIEW M-D · HTML BASE64 OFFLINE</span>
-          </div>
-          <h2 class="cta-title" id="lbl-cta6-title">Scout del Meta Regulation M-D</h2>
-          <p class="cta-desc" id="lbl-cta6-desc">
-            Tier List proyectada combinando los añadidos oficiales confirmados de Regulation M-D y la ola de pronóstico comunitario, cruzados contra equipos reales Top Cut de DuckDB (incl. LAIC 2027).
-          </p>
-          <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta6-meta">Confirmados vs. Rumor · 6 Blueprints DuckDB · 1-Click HTML</span>
-            <span class="cta-arrow" aria-hidden="true">Explorar &rarr;</span>
-          </div>
-        </button>
-
-        <!-- Card 7: Split DuckDB Own vs. Rival Team Database Explorer -->
+        <!-- Stage 1A: Team & Rival Database -->
         <button class="cta-card cta-teal" id="cta-card-team-db" type="button">
           <div class="cta-card-top">
-            <span class="cta-icon-box" aria-hidden="true">🗄</span>
-            <span class="cta-badge" id="lbl-cta7-badge">DUCKDB · PROPIOS VS. RIVALES</span>
+            <span class="cta-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+            </span>
+            <span class="cta-step-code" aria-hidden="true">01A</span>
+            <span class="cta-badge" id="lbl-cta7-badge">ETAPA 1 · BASE DE EQUIPOS</span>
           </div>
-          <h2 class="cta-title" id="lbl-cta7-title">Base de Equipos &amp; Rivales</h2>
+          <h2 class="cta-title" id="lbl-cta7-title">Equipos y Rivales</h2>
           <p class="cta-desc" id="lbl-cta7-desc">
-            Administra por separado tus propios equipos y los equipos rivales encontrados en Showdown (anonimizados con Elo), busca por arquetipo, regulación o Pokémon y envíalos en 1 click a Lead Lab o Prep.
+            Equipos 66-SP propios y hojas rivales en DuckDB.
           </p>
           <div class="cta-footer">
-            <span class="cta-meta" id="lbl-cta7-meta">Filtro por Arquetipo · Regulación · Elo Showdown</span>
-            <span class="cta-arrow" aria-hidden="true">Explorar &rarr;</span>
+            <span class="cta-meta" id="lbl-cta7-meta">Arquetipos · Regulación · Elo</span>
+            <span class="cta-arrow" id="lbl-cta7-arrow" aria-hidden="true">Abrir &rarr;</span>
+          </div>
+        </button>
+
+        <!-- Stage 1B: Team Analyzer & Type Coverage -->
+        <button class="cta-card cta-violet" id="cta-card-team-analyzer" type="button">
+          <div class="cta-card-top">
+            <span class="cta-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+            </span>
+            <span class="cta-step-code" aria-hidden="true">01B</span>
+            <span class="cta-badge" id="lbl-cta6-badge">ETAPA 1 · COBERTURA</span>
+          </div>
+          <h2 class="cta-title" id="lbl-cta6-title">Analizador de Equipo</h2>
+          <p class="cta-desc" id="lbl-cta6-desc">
+            Stats Lv.50 (Base/Mega), 18 tipos con habilidades y amenazas meta.
+          </p>
+          <div class="cta-footer">
+            <span class="cta-meta" id="lbl-cta6-meta">18 Tipos · Top Meta · HTML Offline</span>
+            <span class="cta-arrow" id="lbl-cta6-arrow" aria-hidden="true">Analizar &rarr;</span>
+          </div>
+        </button>
+
+        <!-- Stage 2A: Speed Tiers Dynamic HTML -->
+        <button class="cta-card cta-cyan" id="cta-card-speed" type="button">
+          <div class="cta-card-top">
+            <span class="cta-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+            </span>
+            <span class="cta-step-code" aria-hidden="true">02A</span>
+            <span class="cta-badge" id="lbl-cta1-badge">ETAPA 2 · VELOCIDADES</span>
+          </div>
+          <h2 class="cta-title" id="lbl-cta1-title">Speed Tiers</h2>
+          <p class="cta-desc" id="lbl-cta1-desc">
+            Velocidades Lv.50 vs Top 50 con Tailwind, Scarf, climas y Megas.
+          </p>
+          <div class="cta-footer">
+            <span class="cta-meta" id="lbl-cta1-meta">HTML Móvil Autónomo</span>
+            <span class="cta-arrow" id="lbl-cta1-arrow" aria-hidden="true">Generar &rarr;</span>
+          </div>
+        </button>
+
+        <!-- Stage 2B: Damage Calcs Dynamic HTML -->
+        <button class="cta-card cta-magenta" id="cta-card-damage" type="button">
+          <div class="cta-card-top">
+            <span class="cta-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/></svg>
+            </span>
+            <span class="cta-step-code" aria-hidden="true">02B</span>
+            <span class="cta-badge" id="lbl-cta2-badge">ETAPA 2 · DAÑO SMOGON</span>
+          </div>
+          <h2 class="cta-title" id="lbl-cta2-title">Matriz de Daño y KOs</h2>
+          <p class="cta-desc" id="lbl-cta2-desc">
+            16 rolls exactos OHKO/2HKO en 5 climas × 5 campos (HTML móvil).
+          </p>
+          <div class="cta-footer">
+            <span class="cta-meta" id="lbl-cta2-meta">Smogon Champions · HTML Móvil</span>
+            <span class="cta-arrow" id="lbl-cta2-arrow" aria-hidden="true">Generar &rarr;</span>
+          </div>
+        </button>
+
+        <!-- Stage 3: 90×90 Turn-1 Lead & Bring Lab -->
+        <button class="cta-card cta-gold" id="cta-card-lead-lab" type="button">
+          <div class="cta-card-top">
+            <span class="cta-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+            </span>
+            <span class="cta-step-code" aria-hidden="true">03</span>
+            <span class="cta-badge" id="lbl-cta4-badge">ETAPA 3 · TEAM PREVIEW</span>
+          </div>
+          <h2 class="cta-title" id="lbl-cta4-title">Lead Lab 90×90</h2>
+          <p class="cta-desc" id="lbl-cta4-desc">
+            Simula 15×15 leads y 6×6 bancas para optimizar el Turno 1.
+          </p>
+          <div class="cta-footer">
+            <span class="cta-meta" id="lbl-cta4-meta">Heatmap 15×15 · Playbook · Vault</span>
+            <span class="cta-arrow" id="lbl-cta4-arrow" aria-hidden="true">Simular &rarr;</span>
+          </div>
+        </button>
+
+        <!-- Stage 4: Replay Coach (Bo1 CTS & Bo3 OTS) -->
+        <button class="cta-card cta-indigo" id="cta-card-bo3" type="button">
+          <div class="cta-card-top">
+            <span class="cta-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            </span>
+            <span class="cta-step-code" aria-hidden="true">04</span>
+            <span class="cta-badge" id="lbl-cta3-badge">ETAPA 4 · BO1 CTS &amp; BO3 OTS</span>
+          </div>
+          <h2 class="cta-title" id="lbl-cta3-title">Replay Coach</h2>
+          <p class="cta-desc" id="lbl-cta3-desc">
+            Auditoría turno a turno en Bo1 CTS y series Bo3 OTS con Showdown.
+          </p>
+          <div class="cta-footer">
+            <span class="cta-meta" id="lbl-cta3-meta">Bo1 CTS · Bo3 OTS · HUD Táctico</span>
+            <span class="cta-arrow" id="lbl-cta3-arrow" aria-hidden="true">Auditar &rarr;</span>
+          </div>
+        </button>
+
+        <!-- Stage 5: Session Analytics & Telemetry -->
+        <button class="cta-card cta-emerald" id="cta-card-analytics" type="button">
+          <div class="cta-card-top">
+            <span class="cta-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/></svg>
+            </span>
+            <span class="cta-step-code" aria-hidden="true">05</span>
+            <span class="cta-badge" id="lbl-cta5-badge">ETAPA 5 · TELEMETRÍA</span>
+          </div>
+          <h2 class="cta-title" id="lbl-cta5-title">Analítica</h2>
+          <p class="cta-desc" id="lbl-cta5-desc">
+            Win Rate, precisión, leads y errores por fase (Bo1 CTS / Bo3 OTS).
+          </p>
+          <div class="cta-footer">
+            <span class="cta-meta" id="lbl-cta5-meta">DuckDB + CSV · Filtro Bo1 / Bo3</span>
+            <span class="cta-arrow" id="lbl-cta5-arrow" aria-hidden="true">Explorar &rarr;</span>
           </div>
         </button>
       </div>
@@ -248,21 +279,61 @@
   </section>
 
   <!-- ================================================================== -->
-  <!-- STEP 1: MATCH SETUP (BO3 REPLAY COACH)                             -->
+  <!-- STEP 1: MATCH SETUP (BO1 CLOSED SHEET & BO3 OPEN SHEET FLOWS)      -->
   <!-- ================================================================== -->
   <section class="studio-view" id="view-setup">
     <div class="setup-wrap">
+      <!-- DuckDB Catalog Datalists for Interactive Opponent CTS Builder -->
+      <datalist id="dl-cts-species"></datalist>
+      <datalist id="dl-cts-items"></datalist>
+      <datalist id="dl-cts-abilities"></datalist>
+      <datalist id="dl-cts-moves"></datalist>
+      <div id="cts-species-datalists-host" style="display:none"></div>
+
+      <!-- PROMINENT 2-FLOW MODE SWITCHER: Bo1 Closed Sheet (CTS) vs. Bo3 Open Sheet (OTS) -->
+      <div class="setup-flow-switcher" role="tablist" aria-label="Match format flow">
+        <button class="setup-flow-tab setup-flow-bo1 active" id="btn-setup-mode-bo1" data-match-mode="bo1_cts" type="button" role="tab" aria-selected="true">
+          <div class="setup-flow-tab-top">
+            <span class="setup-flow-kicker-wrap">
+              <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>
+              <span class="setup-flow-kicker" id="lbl-mode-bo1-kicker">LADDER / PRÁCTICA</span>
+            </span>
+            <span class="setup-flow-pill">BO1 · CTS</span>
+          </div>
+          <div class="setup-flow-title" id="lbl-mode-bo1-title">Bo1 Closed Sheet (CTS)</div>
+          <div class="setup-flow-desc" id="lbl-mode-bo1-desc">1 replay · Infiere y edita el set rival (objeto, moves, 66-SP).</div>
+        </button>
+        <button class="setup-flow-tab setup-flow-bo3" id="btn-setup-mode-bo3" data-match-mode="bo3_ots" type="button" role="tab" aria-selected="false">
+          <div class="setup-flow-tab-top">
+            <span class="setup-flow-kicker-wrap">
+              <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg>
+              <span class="setup-flow-kicker" id="lbl-mode-bo3-kicker">TORNEO / SERIE</span>
+            </span>
+            <span class="setup-flow-pill">BO3 · OTS</span>
+          </div>
+          <div class="setup-flow-title" id="lbl-mode-bo3-title">Bo3 Open Sheet (OTS)</div>
+          <div class="setup-flow-desc" id="lbl-mode-bo3-desc">1–3 replays (G1–G3) · Acota 66-SP sobre hoja abierta.</div>
+        </button>
+      </div>
+
       <!-- TOP HERO ACTION BAR -->
       <div class="hero-action-bar">
         <div class="hero-copy">
-          <div class="hero-title" id="lbl-setup-replay-title">Configurar Replay y Equipos Full OTS</div>
+          <div class="hero-title" id="lbl-setup-replay-title">Replay Coach — Configurar Partida</div>
           <div class="muted-sm" id="setup-status-msg">Carga un replay o usa la partida de ejemplo para comenzar.</div>
         </div>
         <div class="hero-cta-group">
-          <button class="btn btn-ghost" id="btn-toggle-raw-replay" type="button">Pegar Log / HTML</button>
-          <button class="btn" id="btn-load-sample" type="button">Partida de Ejemplo</button>
-          <button class="btn btn-greatball btn-lg" id="btn-launch-analysis" type="button" disabled>
-            <span id="lbl-launch-btn">Iniciar Análisis Tensor Core &rarr;</span>
+          <button class="btn btn-ghost btn-ico" id="btn-toggle-raw-replay" type="button">
+            <svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+            <span id="lbl-btn-paste-replay">Pegar Log / HTML</span>
+          </button>
+          <button class="btn btn-ico" id="btn-load-sample" type="button">
+            <svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            <span id="lbl-btn-load-sample">Partida de Ejemplo</span>
+          </button>
+          <button class="btn btn-greatball btn-lg btn-ico" id="btn-launch-analysis" type="button" disabled>
+            <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span id="lbl-launch-btn">Ejecutar Auditoría &rarr;</span>
           </button>
         </div>
       </div>
@@ -270,12 +341,27 @@
       <!-- 1A. Replay Dropzone / Loaded Match Strip -->
       <div class="panel">
         <div class="panel-body replay-panel-body">
+          <div class="match-meta-bar setup-nicknames-row">
+            <label class="field-inline setup-nick-field">
+              <strong id="lbl-my-nicknames">Tus Nicknames de Showdown:</strong>
+              <input type="text" id="setup-my-nicknames" class="grow" placeholder="Ej: treces_gc, MiAltLadder (separados por coma)" autocomplete="off" />
+            </label>
+            <span class="muted-xs setup-privacy-note" id="lbl-nickname-privacy-note">Guardados localmente en DuckDB.</span>
+          </div>
+
+          <!-- Interactive 1-Click POV Picker (shown when uploaded replay player is not yet in saved nicknames) -->
+          <div class="bo1-pov-picker-bar" id="bo1-pov-picker-bar" style="display:none"></div>
+
           <div class="dropzone" id="replay-dropzone">
-            <div class="dropzone-title" id="lbl-dropzone-title">Arrastra aquí 1 a 3 Replays (Bo1 o serie Bo3: .html, .log, .txt)</div>
-            <div class="muted-sm" id="lbl-dropzone-sub">Sube Game 1, Game 2 y Game 3 juntos para combinar todas las pistas de daño y velocidad en un solo 66-SP rival</div>
-            <label class="btn btn-greatball" style="margin-top:10px;display:inline-flex">
-              <span id="lbl-pick-file">Seleccionar replay(s)</span>
-              <input type="file" id="replay-file-input" accept=".html,.htm,.txt,.log" multiple hidden />
+            <div class="dropzone-icon-ring" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+            </div>
+            <div class="dropzone-title" id="lbl-dropzone-title">Arrastra tu Replay Bo1 (.html, .log, .txt)</div>
+            <div class="muted-sm" id="lbl-dropzone-sub">Infiere los sets del rival para editarlos antes de auditar.</div>
+            <label class="btn btn-greatball btn-ico" style="margin-top:10px;display:inline-flex">
+              <svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+              <span id="lbl-pick-file">Seleccionar replay</span>
+              <input type="file" id="replay-file-input" accept=".html,.htm,.txt,.log" hidden />
             </label>
           </div>
 
@@ -291,9 +377,9 @@
             <div class="match-meta-left">
               <span class="gb-dot" aria-hidden="true"></span>
               <strong id="detected-players-label">trainer_1 vs. trainer_2</strong>
-              <span class="tag-neutral" id="detected-format-badge">Reg M-C</span>
+              <span class="tag-neutral" id="detected-format-badge">Reg M-D</span>
               <span class="muted-sm" id="detected-turns-label">10 turnos</span>
-              <button class="btn-link" id="btn-change-replay" type="button">Cambiar replay(s)</button>
+              <button class="btn-link" id="btn-change-replay" type="button">Cambiar replay</button>
             </div>
             <div class="match-meta-right">
               <label class="field-inline">
@@ -307,10 +393,10 @@
                   <option value="64">Rápido (K=64)</option>
                   <option value="128" selected>Balanceado (K=128)</option>
                   <option value="256">Torneo (K=256)</option>
-                  <option value="512">Profundo (K=512 · lento)</option>
+                  <option value="512">Profundo (K=512)</option>
                 </select>
               </label>
-              <label class="field-inline" title="Balanceador de carga: GPU para turnos pesados + hilos CPU paralelos para turnos ligeros">
+              <label class="field-inline" title="GPU + CPU Scheduler">
                 <span id="lbl-compute-mode">Motor:</span>
                 <select id="setup-compute-mode">
                   <option value="auto" selected>Híbrido (GPU + CPU)</option>
@@ -318,33 +404,36 @@
                   <option value="cpu_parallel">CPU Paralelo</option>
                 </select>
               </label>
-              <label class="check-inline" title="Proyecta las jugadas clave del núcleo IEDS hacia el siguiente turno (Turn + 2)">
+              <label class="check-inline" title="Turn + 2 lookahead">
                 <input type="checkbox" id="chk-two-ply" />
                 <span id="lbl-two-ply">2-Ply (Turn+2)</span>
               </label>
             </div>
           </div>
 
-          <!-- Unified Bo3 Game Switcher & Queue Strip (1 to 3 Games with Append/Remove) -->
+          <!-- Native Bo1 Single-Match Strip (distinct from Bo3 series queue!) -->
+          <div class="bo1-match-strip" id="setup-bo1-strip" style="display:none"></div>
+
+          <!-- Unified Bo3 Game Switcher & Queue Strip (strictly for Bo3 OTS mode) -->
           <input type="file" id="replay-add-file-input" accept=".html,.htm,.txt,.log" multiple hidden />
           <div class="bo3-tabs-bar" id="setup-bo3-tabs" style="display:none"></div>
         </div>
       </div>
 
-      <!-- 1B. Side-by-Side Searchable Full OTS Configurators -->
+      <!-- 1B. Side-by-Side Team Configurators -->
       <div class="ots-columns">
         <!-- Trainer 1 -->
         <div class="panel ots-card">
           <div class="panel-head">
             <span class="panel-title" id="t1-card-title">Tu Equipo (trainer_1)</span>
-            <span class="sp-status" id="t1-sp-status">Sin OTS</span>
+            <span class="sp-status" id="t1-sp-status">Sin Equipo</span>
           </div>
           <div class="panel-body">
             <div class="ots-search-bar">
-              <input type="text" id="t1-search-input" class="grow search-input" placeholder="Filtrar por Pokémon o nombre (ej. Charizard Garchomp)..." autocomplete="off" />
-              <button class="btn btn-ghost btn-infer" id="btn-t1-infer" type="button" title="Auto-inferir 66-SP desde el replay + DuckDB regional">Resolver 66-SP</button>
-              <button class="btn btn-ghost" id="btn-t1-toggle-paste" type="button">Pegar OTS</button>
-              <button class="btn btn-ghost" id="btn-t1-clear" type="button" title="Limpiar equipo seleccionado de esta tarjeta (no borra de DuckDB)">Limpiar</button>
+              <input type="text" id="t1-search-input" class="grow search-input" placeholder="Filtrar equipo propio..." autocomplete="off" />
+              <button class="btn btn-ghost btn-infer" id="btn-t1-infer" type="button">Resolver 66-SP</button>
+              <button class="btn btn-ghost" id="btn-t1-toggle-paste" type="button">Pegar Paste</button>
+              <button class="btn btn-ghost" id="btn-t1-clear" type="button">Limpiar</button>
             </div>
             <div class="saved-teams-box" id="t1-saved-teams"></div>
             <div id="t1-paste-drawer" class="paste-drawer" style="display:none">
@@ -362,22 +451,25 @@
           </div>
         </div>
 
-        <!-- Trainer 2 -->
-        <div class="panel ots-card">
+        <!-- Trainer 2: Mode-Aware Opponent CTS Builder (Bo1) / OTS 66-SP Clamp Workbench (Bo3) -->
+        <div class="panel ots-card" id="t2-setup-card">
           <div class="panel-head">
-            <span class="panel-title" id="t2-card-title">Equipo Rival (trainer_2)</span>
-            <span class="sp-status" id="t2-sp-status">Sin OTS</span>
+            <div class="btn-row">
+              <span class="panel-title" id="t2-card-title">Equipo Rival (trainer_2)</span>
+              <span class="tag-neutral" id="t2-flow-mode-chip">CTS</span>
+            </div>
+            <span class="sp-status" id="t2-sp-status">Esperando replay</span>
           </div>
           <div class="panel-body">
-            <div class="ots-search-bar">
-              <input type="text" id="t2-search-input" class="grow search-input" placeholder="Filtrar por Pokémon o nombre (ej. Incineroar Farigiraf)..." autocomplete="off" />
-              <button class="btn btn-ghost btn-infer" id="btn-t2-infer" type="button" title="Auto-inferir 66-SP del rival desde el replay + DuckDB regional">Resolver 66-SP</button>
-              <button class="btn btn-ghost" id="btn-t2-toggle-paste" type="button">Pegar OTS</button>
-              <button class="btn btn-ghost" id="btn-t2-clear" type="button" title="Limpiar equipo seleccionado de esta tarjeta (no borra de DuckDB)">Limpiar</button>
+            <div class="ots-search-bar" id="t2-ots-search-row">
+              <input type="text" id="t2-search-input" class="grow search-input" placeholder="Filtrar rival guardado en DuckDB..." autocomplete="off" />
+              <button class="btn btn-ghost btn-infer" id="btn-t2-infer" type="button">Resolver 66-SP</button>
+              <button class="btn btn-ghost" id="btn-t2-toggle-paste" type="button">Pegar Paste</button>
+              <button class="btn btn-ghost" id="btn-t2-clear" type="button">Limpiar</button>
             </div>
             <div class="saved-teams-box" id="t2-saved-teams"></div>
             <div id="t2-paste-drawer" class="paste-drawer" style="display:none">
-              <textarea id="t2-paste-input" rows="8" placeholder="Pega el OTS del rival (con o sin EVs/SPs — Species, Item, Ability, Nature, Moves)..."></textarea>
+              <textarea id="t2-paste-input" rows="8" placeholder="Pega la hoja del rival (Especie, Objeto, Habilidad, Naturaleza, Movimientos)..."></textarea>
               <div class="save-db-row">
                 <label class="check-inline">
                   <input type="checkbox" id="t2-save-db-check" />
@@ -388,20 +480,29 @@
               </div>
             </div>
 
-            <!-- Ephemeral Clamped Champions 66-SP Slider Workbench (Bo1 & Bo3) -->
+            <!-- Interactive Opponent CTS Sheet Builder & Clamped 66-SP Workbench -->
             <div id="t2-clamped-sp-panel" class="clamped-sp-panel" style="display:none">
               <div class="clamped-sp-toolbar">
                 <div class="clamped-sp-meta">
-                  <span class="tag-solver" id="t2-solver-meta-badge">OTS 66-SP</span>
+                  <span class="tag-solver" id="t2-solver-meta-badge">CTS 66-SP</span>
                   <span class="muted-xs" id="t2-solver-meta-sub"></span>
                 </div>
                 <div class="btn-row">
-                  <button class="btn btn-ghost btn-xs" id="btn-t2-autofill-all" type="button">Auto-Completar</button>
-                  <button class="btn btn-ghost btn-xs" id="btn-t2-save-ephemeral" type="button">Guardar en Biblioteca</button>
+                  <button class="btn btn-greatball btn-xs" id="btn-t2-reclamp-cts" type="button" style="display:none">Recalcular Límites SP</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-cts-visual-toggle" type="button">Personalizar Sets</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-toggle-sliders" type="button">Sliders SP</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-edit-inferred" type="button">Texto Paste</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-autofill-all" type="button">Auto-SP</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-save-ephemeral" type="button">Guardar Rival</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-t2-cts-clear" type="button">Limpiar</button>
                 </div>
               </div>
               <div class="clamped-sp-hint muted-xs" id="t2-clamped-sp-hint">
-                Los límites bloqueados (🔒) y acotados provienen de daño/velocidad reales del replay y no se pueden anular. Ajusta los SP restantes libremente.
+                Ajusta objetos, habilidades, naturalezas, movimientos o los 66 SP de cada Pokémon rival antes de auditar.
+              </div>
+              <div class="cts-add-mon-bar" id="t2-cts-add-row" style="display:none">
+                <input type="text" id="t2-cts-add-species" list="dl-cts-species" class="cts-inline-input grow" placeholder="Añadir Pokémon de banca no revelado (ej. Incineroar)..." autocomplete="off" />
+                <button class="btn btn-ghost btn-xs" id="btn-t2-cts-add-mon" type="button">+ Añadir al Sheet</button>
               </div>
               <div class="clamped-sp-list" id="t2-clamped-sp-list"></div>
             </div>
@@ -427,7 +528,7 @@
           <div class="btn-row">
             <div class="bo3-tabs-inline" id="pipeline-bo3-tabs" style="display:none"></div>
             <span class="tag-neutral" id="pipeline-progress-pill">0 / 0</span>
-            <button class="btn btn-greatball" id="btn-resume-stream" type="button" style="display:none">Continuar ▶</button>
+            <button class="btn btn-greatball" id="btn-resume-stream" type="button" style="display:none">Continuar</button>
             <button class="btn" id="btn-restart-stream" type="button" style="display:none">Reiniciar</button>
             <button class="btn btn-danger" id="btn-cancel-stream" type="button">Detener</button>
           </div>
@@ -457,7 +558,7 @@
             <span class="muted-sm" id="done-meta-text"></span>
           </div>
           <button class="btn btn-greatball btn-lg" id="btn-start-synced-replay" type="button">
-            <span id="lbl-start-replay-btn">Ver Replay Sincronizado ▶</span>
+            <span id="lbl-start-replay-btn">Abrir Revisión Sincronizada &rarr;</span>
           </button>
         </div>
       </div>
@@ -481,14 +582,17 @@
         </button>
       </div>
       <div class="review-bar-group">
-        <label class="check-inline" title="Pausa automáticamente el reproductor en turnos con Imprecisión (?!), Superada (?) o Error Grave (??)">
+        <label class="check-inline" title="Auto-pause on mistakes">
           <input type="checkbox" id="chk-autopause-mistakes" checked />
           <span id="lbl-autopause">Auto-Pausa en errores</span>
         </label>
+        <button class="btn btn-gold btn-xs" id="btn-review-drill-lead-lab" type="button" title="Lead Lab 90×90"><span id="lbl-review-drill-ll">Lead Lab 90×90</span></button>
+        <button class="btn btn-emerald btn-xs" id="btn-review-open-analytics" type="button" title="Analytics"><span id="lbl-review-open-an">Analítica</span></button>
+        <button class="btn btn-ghost btn-xs" id="btn-review-ask-coach" type="button" title="Coach Chat"><span id="lbl-review-ask-qa">Coach Chat</span></button>
         <div class="csv-group">
-          <select id="telemetry-team-select" title="Carpeta de equipo para battles_telemetry.csv"></select>
+          <select id="telemetry-team-select" title="battles_telemetry.csv folder"></select>
           <button class="btn btn-ghost" id="btn-export-telemetry" type="button">
-            <span id="lbl-export-csv">Exportar CSV</span>
+            <span id="lbl-export-csv">Sincronizar CSV</span>
           </button>
         </div>
         <button class="btn btn-ghost" id="btn-back-to-log" type="button">Log</button>
@@ -497,8 +601,10 @@
 
     <div class="autopause-banner" id="autopause-toast" style="display:none">
       <span id="autopause-toast-text">Replay pausado en un turno clave.</span>
-      <button class="btn btn-greatball" id="btn-resume-replay" type="button">Continuar ▶</button>
+      <button class="btn btn-greatball" id="btn-resume-replay" type="button">Continuar</button>
     </div>
+
+    <div class="llm-live-banner" id="review-llm-banner" style="display:none"></div>
 
     <main class="review-grid">
       <section class="panel player-panel" id="review-player-panel">
@@ -508,11 +614,11 @@
         </div>
         <div class="player-controls">
           <div class="btn-row">
-            <button class="btn btn-ghost" id="btn-prev-turn" type="button" title="Turno anterior (←)">&larr;</button>
-            <button class="btn btn-greatball" id="btn-play-pause" type="button" title="Play / Pausa (Espacio)">&#9654; Play</button>
-            <button class="btn btn-ghost" id="btn-next-turn" type="button" title="Turno siguiente (→)">&rarr;</button>
+            <button class="btn btn-ghost" id="btn-prev-turn" type="button" title="Previous turn">&larr;</button>
+            <button class="btn btn-greatball" id="btn-play-pause" type="button" title="Play / Pause">Play</button>
+            <button class="btn btn-ghost" id="btn-next-turn" type="button" title="Next turn">&rarr;</button>
             <button class="btn btn-ghost" id="btn-flip-pov" type="button">Invertir</button>
-            <select id="player-speed-select" class="speed-select" title="Velocidad de reproducción">
+            <select id="player-speed-select" class="speed-select" title="Playback speed">
               <option value="hyperfast">Hyperfast</option>
               <option value="fast">Fast</option>
               <option value="normal" selected>Normal</option>
@@ -549,6 +655,7 @@
           <button class="coach-tab" data-tab="matrix" id="tab-btn-matrix" type="button">Jugadas</button>
           <button class="coach-tab" data-tab="board" id="tab-btn-board" type="button">Tablero</button>
           <button class="coach-tab" data-tab="graph" id="tab-btn-graph" type="button">Curva</button>
+          <button class="coach-tab" data-tab="telemetry" id="tab-btn-telemetry" type="button">Telemetría</button>
         </div>
 
         <div class="panel-body coach-body" id="coach-panel-body"></div>
@@ -557,7 +664,7 @@
   </section>
 
   <!-- ================================================================== -->
-  <!-- DEDICATED VIEW: ZERO-AI OFFLINE PREP TOOLS (SPEED TIERS & DAMAGE)  -->
+  <!-- DEDICATED VIEW: OFFLINE PREP TOOLS (SPEED TIERS & DAMAGE)          -->
   <!-- ================================================================== -->
   <section class="studio-view" id="view-prep">
     <div class="prep-wrap">
@@ -565,16 +672,16 @@
         <div class="prep-toolbar-row">
           <div class="prep-toolbar-group">
             <button class="btn btn-ghost" id="btn-prep-back" type="button">&larr; Hub</button>
-            <strong class="prep-heading" id="lbl-prep-heading">Herramientas Prep Offline (Cero IA)</strong>
+            <strong class="prep-heading" id="lbl-prep-heading">Hojas de Torneo Offline</strong>
             <div class="seg-group" aria-label="Prep tool type">
-              <button class="seg-btn active" id="btn-prep-kind-speed" type="button">⚡ Velocidades</button>
-              <button class="seg-btn" id="btn-prep-kind-damage" type="button">💥 Matriz de Daño</button>
+              <button class="seg-btn active" id="btn-prep-kind-speed" type="button">Velocidades</button>
+              <button class="seg-btn" id="btn-prep-kind-damage" type="button">Matriz de Daño</button>
             </div>
           </div>
           <div class="prep-toolbar-group">
-            <select id="prep-roster-select" class="prep-select" title="Equipo guardado en DuckDB"></select>
+            <select id="prep-roster-select" class="prep-select" title="Saved DuckDB team"></select>
             <button class="btn btn-ghost" id="btn-prep-toggle-paste" type="button">Pegar 66-SP</button>
-            <select id="prep-topn-select" class="prep-select-sm" title="Profundidad del meta DuckDB">
+            <select id="prep-topn-select" class="prep-select-sm" title="DuckDB meta depth">
               <option value="50" selected>Top 50</option>
               <option value="35">Top 35</option>
               <option value="20">Top 20</option>
@@ -583,30 +690,30 @@
               <span id="lbl-prep-generate">Generar</span>
             </button>
             <a class="btn btn-prep-dl disabled" id="btn-prep-download" href="#" aria-disabled="true">
-              <span id="lbl-prep-download">⬇ Descargar HTML Offline</span>
+              <span id="lbl-prep-download">Descargar HTML</span>
             </a>
           </div>
         </div>
 
         <div class="prep-paste-drawer" id="prep-paste-drawer" style="display:none">
           <div class="prep-paste-head">
-            <input type="text" id="prep-paste-name" class="grow" placeholder="Nombre del equipo (ej. Rain Archaludon Reg M-C)" />
-            <span class="muted-xs" id="lbl-prep-paste-hint">Pega cualquier Showdown Paste Reg M-C (66-SP o OTS)</span>
+            <input type="text" id="prep-paste-name" class="grow" placeholder="Nombre del equipo (ej. Rain Archaludon)" />
+            <span class="muted-xs" id="lbl-prep-paste-hint">Showdown Paste Reg M-C / M-D (66-SP u OTS)</span>
           </div>
           <textarea id="prep-paste-input" rows="6" placeholder="Charizard @ Charizardite Y&#10;Ability: Blaze&#10;Level: 50&#10;Modest Nature&#10;EVs: 22 HP / 19 Def / 3 SpA / 1 SpD / 21 Spe&#10;- Heat Wave..."></textarea>
         </div>
 
         <div class="prep-status-bar">
-          <span class="muted-xs" id="prep-status-msg">Selecciona un equipo DuckDB o pega tu 66-SP y pulsa Generar.</span>
+          <span class="muted-xs" id="prep-status-msg">Selecciona un equipo y pulsa Generar.</span>
           <span class="tag-neutral" id="prep-meta-pill" style="display:none"></span>
         </div>
       </div>
 
       <div class="panel prep-stage-panel">
         <div class="prep-empty-state" id="prep-empty-state">
-          <div class="prep-empty-title" id="lbl-prep-empty-title">Generador Instantáneo de Tablas Móviles Offline</div>
+          <div class="prep-empty-title" id="lbl-prep-empty-title">Tablas Móviles Autónomas</div>
           <div class="muted-sm" id="lbl-prep-empty-sub">
-            Calcula Velocidades Lv.50 (31 IVs) y Matrices de Daño con 16 rolls exactos de Smogon Champions (5 Climas × 5 Campos) sin suscripción de IA y descárgalos en un solo HTML Base64 para tu teléfono.
+            Calcula velocidades Nivel 50 y rangos de 16 rolls con Smogon Champions (5 climas × 5 campos) en un archivo HTML portátil.
           </div>
         </div>
         <iframe id="prep-preview-iframe" class="prep-iframe" src="about:blank" title="Offline Base64 Prep Tool Live Preview" style="display:none"></iframe>
@@ -619,53 +726,52 @@
   <!-- ================================================================== -->
   <section class="studio-view" id="view-lead-lab">
     <div class="ll-wrap">
-      <!-- Launch & Progress Hero Bar -->
       <div class="hero-action-bar ll-hero-bar">
         <div class="hero-copy">
-          <div class="hero-title" id="lbl-ll-title">🎯 Simulador de Leads &amp; Brings Turno 1 (90×90 Nash)</div>
-          <div class="muted-sm" id="ll-status-msg">Elige dos equipos de Regulation M-C (66-SP o OTS + logs Bo3) y simula los 8,100 modos de Team Preview en GPU.</div>
+          <div class="hero-title" id="lbl-ll-title">Lead Lab Turno 1 (90×90)</div>
+          <div class="muted-sm" id="ll-status-msg">Simula los 8,100 modos de Team Preview (15×15 leads × 6×6 bancas) en GPU/CPU.</div>
         </div>
         <div class="hero-cta-group">
-          <button class="btn btn-ghost" id="btn-ll-vault-toggle" type="button" title="Abrir biblioteca de matchups guardados en DuckDB">
-            📚 <span id="lbl-ll-vault-btn">Matchup Vault</span>
+          <button class="btn btn-ghost" id="btn-ll-vault-toggle" type="button" title="DuckDB Matchup Vault">
+            <span id="lbl-ll-vault-btn">Matchup Vault</span>
             <span class="cyber-pill cyan-pill" id="ll-vault-count-pill">0</span>
           </button>
-          <select id="ll-preset-select" class="prep-select-sm" title="Profundidad de simulación Turno 1">
-            <option value="fast">Rápido (K=16 · ~55s GPU)</option>
-            <option value="balanced" selected>Balanceado (K=32 · ~105s GPU)</option>
-            <option value="tournament">Torneo (K=48 · ~175s GPU)</option>
+          <select id="ll-preset-select" class="prep-select-sm" title="Simulation depth">
+            <option value="fast">Rápido (K=16)</option>
+            <option value="balanced" selected>Balanceado (K=32)</option>
+            <option value="tournament">Torneo (K=48)</option>
           </select>
-          <select id="ll-compute-mode" class="prep-select-sm" title="Balanceador de carga para los 225 pares de leads (90×90 modos)">
-            <option value="auto" selected>⚡ Híbrido (GPU + CPU)</option>
-            <option value="gpu_only">🚀 Solo GPU (CUDA)</option>
-            <option value="cpu_parallel">🧵 CPU Paralelo (Multi-Hilo)</option>
+          <select id="ll-compute-mode" class="prep-select-sm" title="Compute mode">
+            <option value="auto" selected>Híbrido (GPU + CPU)</option>
+            <option value="gpu_only">Solo GPU (CUDA)</option>
+            <option value="cpu_parallel">CPU Paralelo</option>
           </select>
-          <button class="btn btn-danger" id="btn-ll-cancel" type="button" disabled>■ Detener</button>
+          <button class="btn btn-danger" id="btn-ll-cancel" type="button" disabled>Detener</button>
           <button class="btn btn-gold btn-lg" id="btn-ll-launch" type="button">
             <span id="lbl-ll-launch">Simular 90×90 Leads &rarr;</span>
           </button>
         </div>
       </div>
 
-      <!-- Instant DuckDB Cache-Hit Pill Bar (shown automatically when matchup is already in Vault) -->
+      <!-- Instant DuckDB Cache-Hit Pill Bar -->
       <div class="ll-cache-hit-bar" id="ll-cache-hit-bar" style="display:none">
         <div class="ll-cache-hit-info" id="ll-cache-hit-info"></div>
         <div class="btn-row">
-          <button class="btn btn-greatball btn-xs" id="btn-ll-cache-load" type="button">⚡ Cargar al Instante</button>
-          <button class="btn btn-ghost btn-xs" id="btn-ll-cache-rerun" type="button">↻ Recalcular</button>
+          <button class="btn btn-greatball btn-xs" id="btn-ll-cache-load" type="button">Cargar del Vault</button>
+          <button class="btn btn-ghost btn-xs" id="btn-ll-cache-rerun" type="button">Recalcular</button>
         </div>
       </div>
 
       <!-- Collapsible Searchable DuckDB Matchup Vault Drawer -->
       <div class="panel ll-vault-panel" id="ll-vault-panel" style="display:none">
         <div class="panel-head">
-          <span class="panel-title" id="lbl-ll-vault-title">📚 Matchup Vault — Simulaciones 90×90 Guardadas (DuckDB)</span>
+          <span class="panel-title" id="lbl-ll-vault-title">Matchup Vault — Simulaciones 90×90 (DuckDB)</span>
           <button class="btn btn-ghost btn-xs" id="btn-ll-vault-close" type="button">&times;</button>
         </div>
         <div class="panel-body">
           <div class="ll-vault-toolbar">
-            <input type="text" id="ll-vault-search" class="ll-vault-search-input" placeholder="Buscar por Pokémon, nombre de equipo o etiqueta (ej. Incineroar, Regional)..." autocomplete="off" />
-            <select id="ll-vault-t1-filter" class="prep-select-sm" title="Filtrar por Tu Equipo"></select>
+            <input type="text" id="ll-vault-search" class="ll-vault-search-input" placeholder="Buscar Pokémon o equipo..." autocomplete="off" />
+            <select id="ll-vault-t1-filter" class="prep-select-sm" title="Filter by Team 1"></select>
             <div class="seg-group" id="ll-vault-adv-group" aria-label="Filter by advantage">
               <button class="seg-btn active" data-ll-adv="" type="button" id="btn-ll-adv-all">Todos</button>
               <button class="seg-btn" data-ll-adv="win" type="button" id="btn-ll-adv-win">+ Ventaja</button>
@@ -677,7 +783,7 @@
         </div>
       </div>
 
-      <!-- Live Progress Strip + Compact Cyber-CLI Log Stream -->
+      <!-- Live Progress Strip -->
       <div class="panel ll-progress-panel" id="ll-progress-panel" style="display:none">
         <div class="progress-track">
           <div class="progress-fill ll-progress-fill" id="ll-progress-fill" style="width:0%"></div>
@@ -689,8 +795,8 @@
           </div>
           <div class="btn-row">
             <span class="muted-xs" id="ll-progress-eta"></span>
-            <button class="btn btn-ghost btn-xs" id="btn-ll-toggle-cli" type="button" title="Mostrar / ocultar terminal CLI">CLI</button>
-            <button class="btn btn-danger btn-xs" id="btn-ll-cancel-bar" type="button" style="display:none">■ Detener</button>
+            <button class="btn btn-ghost btn-xs" id="btn-ll-toggle-cli" type="button">CLI</button>
+            <button class="btn btn-danger btn-xs" id="btn-ll-cancel-bar" type="button" style="display:none">Detener</button>
           </div>
         </div>
         <div class="live-workers-strip" id="ll-workers-strip" style="display:none;margin:6px 0"></div>
@@ -699,7 +805,6 @@
 
       <!-- 2-Column Team Setup Strip -->
       <div class="ots-columns ll-setup-cols">
-        <!-- Team 1 (trainer_1 — Full 66-SP) -->
         <div class="panel ots-card ll-team-card">
           <div class="panel-head">
             <span class="panel-title" id="lbl-ll-t1-title">Tu Equipo (trainer_1 · 66-SP)</span>
@@ -717,17 +822,15 @@
           </div>
         </div>
 
-        <!-- Team 2 (trainer_2 — Full 66-SP OR EV-less OTS + 1–3 Bo3 Scouting Logs) -->
         <div class="panel ots-card ll-team-card">
           <div class="panel-head">
             <span class="panel-title" id="lbl-ll-t2-title">Equipo Rival (trainer_2)</span>
             <div class="seg-group" aria-label="Team 2 input mode">
               <button class="seg-btn active" id="btn-ll-t2-mode-full" type="button">Full 66-SP</button>
-              <button class="seg-btn" id="btn-ll-t2-mode-scout" type="button">OTS + Logs Bo3</button>
+              <button class="seg-btn" id="btn-ll-t2-mode-scout" type="button">Scouting Logs</button>
             </div>
           </div>
           <div class="panel-body">
-            <!-- Mode A: Saved DuckDB or Full 66-SP Paste -->
             <div id="ll-t2-full-box">
               <div class="ots-search-bar">
                 <select id="ll-t2-roster-select" class="grow prep-select"></select>
@@ -739,13 +842,12 @@
               <div class="ll-team-sprites" id="ll-t2-preview"></div>
             </div>
 
-            <!-- Mode B: EV-less OTS + 1–3 Bo3 Scouting Logs -> Clamped 66-SP Sliders -->
             <div id="ll-t2-scout-box" style="display:none">
               <div class="ll-scout-drop" id="ll-scout-dropzone">
-                <div class="muted-sm" id="lbl-ll-scout-hint">Sube 1 a 3 replays Bo3 del rival (.html, .log, .txt) para acotar su 66-SP con Smogon Champions</div>
+                <div class="muted-sm" id="lbl-ll-scout-hint">Sube 1 a 3 replays del rival para acotar su 66-SP con Smogon Champions</div>
                 <div class="btn-row" style="margin-top:6px">
                   <label class="btn btn-ghost btn-xs">
-                    <span id="lbl-ll-scout-pick">Seleccionar logs Bo3</span>
+                    <span id="lbl-ll-scout-pick">Seleccionar replays</span>
                     <input type="file" id="ll-scout-file-input" accept=".html,.htm,.txt,.log" multiple hidden />
                   </label>
                   <button class="btn btn-greatball btn-xs" id="btn-ll-t2-solve-sp" type="button" disabled>
@@ -754,17 +856,16 @@
                 </div>
                 <div class="muted-xs" id="ll-scout-files-label" style="margin-top:4px"></div>
               </div>
-              <textarea id="ll-t2-ots-input" rows="4" class="ll-ots-textarea" placeholder="(Opcional si los logs incluyen |showteam|) Pega aquí el OTS sin EVs del rival..."></textarea>
+              <textarea id="ll-t2-ots-input" rows="4" class="ll-ots-textarea" placeholder="(Opcional si los replays incluyen |showteam|) Pega aquí el OTS sin EVs del rival..."></textarea>
               <div class="muted-xs" id="ll-scout-status-msg" style="margin-top:4px"></div>
 
-              <!-- Reused Clamped 66-SP Slider Workbench for Lead Lab Team 2 -->
               <div id="ll-t2-clamped-panel" class="clamped-sp-panel" style="display:none;margin-top:8px">
                 <div class="clamped-sp-toolbar">
                   <div class="clamped-sp-meta">
-                    <span class="tag-solver" id="ll-t2-solver-badge">OTS 66-SP</span>
+                    <span class="tag-solver" id="ll-t2-solver-badge">66-SP</span>
                     <span class="muted-xs" id="ll-t2-solver-sub"></span>
                   </div>
-                  <button class="btn btn-ghost btn-xs" id="btn-ll-t2-reset-all" type="button">Auto-Completar</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-ll-t2-reset-all" type="button">Auto-SP</button>
                 </div>
                 <div class="clamped-sp-list" id="ll-t2-clamped-list"></div>
               </div>
@@ -773,18 +874,14 @@
         </div>
       </div>
 
-      <!-- ================================================================ -->
-      <!-- HIERARCHICAL 2-LEVEL RESULTS DASHBOARD                           -->
-      <!-- ================================================================ -->
+      <!-- HIERARCHICAL 2-LEVEL RESULTS DASHBOARD -->
       <div id="ll-results-shell" style="display:none">
-        <!-- Live Adjustable LQRE Beta Control Bar for Lead Lab 90x90 -->
         <div id="ll-beta-bar"></div>
 
-        <!-- Level 1A: Global 90×90 Nash Podium + Opponent Counter-Leads -->
         <div class="ll-podium-grid" id="ll-podium-grid" style="display:none">
           <div class="panel ll-podium-card">
             <div class="panel-head">
-              <span class="panel-title" id="lbl-ll-podium-t1">🏆 Mejores Brings (Equilibrio de Nash 90×90)</span>
+              <span class="panel-title" id="lbl-ll-podium-t1">Mejores Brings Recomendados</span>
               <span class="cyber-pill gold-pill" id="ll-global-value-pill">v* = 0.00</span>
             </div>
             <div class="panel-body ll-podium-body" id="ll-t1-podium-list"></div>
@@ -792,25 +889,24 @@
 
           <div class="panel ll-podium-card">
             <div class="panel-head">
-              <span class="panel-title" id="lbl-ll-podium-t2">🛡 Brings Más Peligrosos del Rival &amp; Tu Counter</span>
+              <span class="panel-title" id="lbl-ll-podium-t2">Brings Más Peligrosos del Rival y Respuesta</span>
               <span class="muted-xs" id="ll-modes-meta-pill">8,100 modos</span>
             </div>
             <div class="panel-body ll-podium-body" id="ll-t2-counter-list"></div>
           </div>
         </div>
 
-        <!-- Level 1A-2: Interactive Own-Lead × Opp-Lead Turn-1 Playbook Matrix + Batch K=128 Audit -->
         <div class="panel ll-playbook-panel" id="ll-playbook-panel" style="display:none">
           <div class="panel-head">
             <div class="btn-row" style="flex-wrap:wrap">
-              <span class="panel-title" id="lbl-ll-playbook-title">📋 Playbook Turno 1: Tus Leads vs. Leads del Rival</span>
+              <span class="panel-title" id="lbl-ll-playbook-title">Playbook Turno 1: Tus Leads vs. Leads del Rival</span>
               <div class="seg-group" aria-label="Playbook pivot mode">
-                <button class="seg-btn active" id="btn-ll-pb-by-mine" type="button">Mi Lead → vs. Top Rivales</button>
-                <button class="seg-btn" id="btn-ll-pb-by-opp" type="button">Lead Rival → vs. Mis Top Leads</button>
+                <button class="seg-btn active" id="btn-ll-pb-by-mine" type="button">Mi Lead &rarr; Rivales</button>
+                <button class="seg-btn" id="btn-ll-pb-by-opp" type="button">Lead Rival &rarr; Mis Leads</button>
               </div>
             </div>
-            <button class="btn btn-gold btn-xs" id="btn-ll-deep-batch" type="button" title="Ejecuta auditorías K=128 sin poda para todos los pares visibles y las guarda en Vault">
-              ⚡ <span id="lbl-ll-deep-batch">Auditar K=128 Todos los Pares</span>
+            <button class="btn btn-gold btn-xs" id="btn-ll-deep-batch" type="button">
+              <span id="lbl-ll-deep-batch">Auditar K=128 Todos</span>
             </button>
           </div>
           <div class="panel-body">
@@ -819,29 +915,27 @@
           </div>
         </div>
 
-        <!-- Level 1B: Interactive Live 15×15 Lead-Pair Heatmap -->
         <div class="panel ll-heatmap-panel">
           <div class="panel-head">
-            <span class="panel-title" id="lbl-ll-heatmap-title">Mapa de Calor de Leads (15×15 · Click en cualquier celda para ver sus 6×6 bancas)</span>
+            <span class="panel-title" id="lbl-ll-heatmap-title">Mapa de Calor de Leads (15×15)</span>
             <div class="ll-heatmap-legend">
               <span class="legend-chip leg-win" id="lbl-ll-leg-win">+ Ventaja T1</span>
               <span class="legend-chip leg-even" id="lbl-ll-leg-even">Parejo</span>
               <span class="legend-chip leg-lose" id="lbl-ll-leg-lose">- Ventaja Rival</span>
-              <a class="btn btn-ghost btn-xs" id="btn-ll-export-csv" href="#" style="display:none" title="Descargar matriz completa 90×90 + mejores jugadas Turno 1 (CSV)">⬇ CSV 90×90</a>
-              <a class="btn btn-ghost btn-xs" id="btn-ll-export-json" href="#" style="display:none" title="Descargar matriz completa 90×90 + mejores jugadas Turno 1 (JSON)">⬇ JSON</a>
+              <a class="btn btn-ghost btn-xs" id="btn-ll-export-csv" href="#" style="display:none">CSV 90×90</a>
+              <a class="btn btn-ghost btn-xs" id="btn-ll-export-json" href="#" style="display:none">JSON</a>
             </div>
           </div>
           <div class="panel-body ll-heatmap-scroll" id="ll-heatmap-container"></div>
         </div>
 
-        <!-- Level 2: Click-to-Drill 6×6 Back-2 Bench Matrix + 1-Click Deep Turn-1 Audit -->
         <div class="panel ll-drill-panel" id="ll-drill-panel" style="display:none">
           <div class="panel-head">
             <div class="ll-drill-head-left" id="ll-drill-title">Detalle de Matchup</div>
             <div class="btn-row" style="flex-wrap:wrap">
               <div class="ll-drill-own-switcher" id="ll-drill-own-switcher"></div>
               <button class="btn btn-gold" id="btn-ll-deep-audit" type="button">
-                <span id="lbl-ll-deep-btn">⚡ Auditoría Profunda Turno 1 (Sin Poda · K=128)</span>
+                <span id="lbl-ll-deep-btn">Auditoría Profunda Turno 1 (K=128)</span>
               </button>
             </div>
           </div>
@@ -850,7 +944,7 @@
             <div class="ll-drill-split">
               <div class="ll-submatrix-col">
                 <div class="muted-xs" id="lbl-ll-submatrix-hint" style="margin-bottom:6px">
-                  Matriz 6×6 de Back-2 (haz click en una celda para inspeccionar su apertura Turno 1):
+                  Matriz 6×6 de Back-2 (selecciona una celda para ver su apertura Turno 1):
                 </div>
                 <div class="ll-submatrix-scroll" id="ll-submatrix-container"></div>
               </div>
@@ -866,45 +960,49 @@
   </section>
 
   <!-- ================================================================== -->
-  <!-- DEDICATED VIEW: BO3 SESSION ANALYTICS & LOCAL TELEMETRY            -->
+  <!-- DEDICATED VIEW: UNIFIED MATCH & SESSION ANALYTICS (BO1 CTS + BO3)  -->
   <!-- ================================================================== -->
   <section class="studio-view" id="view-analytics">
     <div class="analytics-wrap">
-      <!-- Analytics Header & Folder Manager Bar -->
       <div class="hero-action-bar analytics-hero-bar">
         <div class="hero-copy">
-          <div class="hero-title" id="lbl-analytics-modal-title">📊 Analítica de Sesiones y Torneos Bo3</div>
-          <div class="muted-sm" id="lbl-analytics-sub">Registra tus partidas por carpeta de equipo en data/telemetry/ y detecta tendencias de precisión, leads y errores por fase.</div>
+          <div class="hero-title" id="lbl-analytics-modal-title">Analítica de Partidas y Telemetría</div>
+          <div class="muted-sm" id="lbl-analytics-sub">Telemetría unificada de partidas Bo1 CTS y series Bo3 OTS por equipo en DuckDB y CSV.</div>
         </div>
         <div class="hero-cta-group">
-          <select id="analytics-team-select" class="prep-select-sm" title="Filtrar por carpeta de equipo"></select>
+          <div class="seg-group" id="analytics-mode-tabs" aria-label="Match format filter">
+            <button class="seg-btn active" data-an-mode="all" id="btn-an-mode-all" type="button">Todos</button>
+            <button class="seg-btn" data-an-mode="bo1_cts" id="btn-an-mode-bo1" type="button">Bo1 CTS</button>
+            <button class="seg-btn" data-an-mode="bo3_ots" id="btn-an-mode-bo3" type="button">Bo3 OTS</button>
+          </div>
+          <select id="analytics-team-select" class="prep-select-sm" title="Filter by team folder"></select>
           <div class="analytics-create-row">
-            <input type="text" id="analytics-new-team-input" class="analytics-folder-input" placeholder="Nueva carpeta (ej. mi_equipo_v1)" autocomplete="off" />
+            <input type="text" id="analytics-new-team-input" class="analytics-folder-input" placeholder="Nueva carpeta..." autocomplete="off" />
             <button class="btn btn-emerald" id="btn-analytics-create-team" type="button">+ Crear</button>
           </div>
-          <button class="btn btn-ghost" id="btn-analytics-toggle-guide" type="button">? Cómo funciona</button>
+          <a class="btn btn-ghost" id="btn-analytics-export-csv" href="/api/telemetry/export-csv?team=all" download="CoachPorygon_Telemetry.csv">CSV</a>
+          <button class="btn btn-greatball" id="btn-analytics-ask-coach" type="button"><span id="lbl-analytics-ask-qa">Coach Chat</span></button>
+          <button class="btn btn-ghost" id="btn-analytics-toggle-guide" type="button">Guía</button>
           <button class="btn btn-ghost" id="btn-refresh-analytics" type="button">Actualizar</button>
         </div>
       </div>
 
       <div class="muted-xs" id="analytics-action-msg" style="display:none"></div>
 
-      <!-- Interactive 3-Step Telemetry Walkthrough (auto-shown on empty state, toggleable anytime) -->
       <div class="panel analytics-guide-panel" id="analytics-guide-panel" style="display:none">
         <div class="panel-head">
-          <span class="panel-title" id="lbl-analytics-guide-title">🧭 Guía Rápida: Cómo usar Analítica y Telemetría de Sesiones</span>
+          <span class="panel-title" id="lbl-analytics-guide-title">Cómo funciona la Telemetría Unificada</span>
           <button class="btn btn-ghost btn-xs" id="btn-analytics-hide-guide" type="button">Ocultar</button>
         </div>
         <div class="panel-body">
           <div class="analytics-steps-grid" id="analytics-guide-steps"></div>
           <div class="analytics-guide-actions">
-            <button class="btn btn-greatball" id="btn-analytics-go-bo3" type="button">🧠 Ir a Bo3 Replay Coach &rarr;</button>
-            <span class="muted-xs" id="lbl-analytics-storage-note">Los CSVs se guardan 100% localmente en data/telemetry/&lt;equipo&gt;/battles_telemetry.csv (sin nube).</span>
+            <button class="btn btn-greatball" id="btn-analytics-go-bo3" type="button">Abrir Replay Coach &rarr;</button>
+            <span class="muted-xs" id="lbl-analytics-storage-note">Guardado localmente en DuckDB y data/telemetry/&lt;equipo&gt;/battles_telemetry.csv.</span>
           </div>
         </div>
       </div>
 
-      <!-- Analytics KPIs, Charts & History Stage -->
       <div class="panel analytics-stage-panel">
         <div class="panel-body analytics-body" id="analytics-dashboard-body">
           <div class="muted-sm">Cargando telemetría...</div>
@@ -914,25 +1012,48 @@
   </section>
 
   <!-- ================================================================== -->
-  <!-- DEDICATED VIEW: REGULATION M-D META SCOUT (BASE64 HTML)            -->
+  <!-- DEDICATED VIEW: INTERACTIVE TEAM ANALYZER                          -->
   <!-- ================================================================== -->
-  <section class="studio-view" id="view-md-scout">
+  <section class="studio-view" id="view-team-analyzer">
     <div class="prep-wrap">
       <div class="prep-toolbar panel">
         <div class="prep-toolbar-row">
           <div class="prep-toolbar-group">
-            <button class="btn btn-ghost" id="btn-md-scout-back" type="button">&larr; Hub</button>
-            <strong class="prep-heading" id="lbl-md-scout-heading">🔮 Scout del Meta Regulation M-D (HTML Offline Base64)</strong>
+            <button class="btn btn-ghost" id="btn-ta-back" type="button">&larr; Hub</button>
+            <strong class="prep-heading" id="lbl-ta-heading">Analizador de Equipo</strong>
           </div>
           <div class="prep-toolbar-group">
-            <a class="btn btn-greatball" id="btn-md-scout-download" href="/api/reg-md-scout?download=1">
-              <span id="lbl-md-scout-download">⬇ Descargar HTML Offline</span>
-            </a>
+            <select id="ta-roster-select" class="prep-select" title="Saved DuckDB team"></select>
+            <button class="btn btn-ghost" id="btn-ta-toggle-paste" type="button">Pegar 66-SP</button>
+            <select id="ta-topn-select" class="prep-select-sm" title="Top N DuckDB threats">
+              <option value="20" selected>Top 20 Meta</option>
+              <option value="35">Top 35 Meta</option>
+              <option value="50">Top 50 Meta</option>
+            </select>
+            <button class="btn btn-greatball" id="btn-ta-analyze" type="button">
+              <span id="lbl-ta-analyze">Analizar</span>
+            </button>
+            <button class="btn btn-ghost" id="btn-ta-open-speed" type="button"><span id="lbl-ta-open-speed">Velocidades</span></button>
+            <button class="btn btn-ghost" id="btn-ta-open-damage" type="button"><span id="lbl-ta-open-damage">Daño</span></button>
+            <button class="btn btn-ghost" id="btn-ta-download-html" type="button">
+              <span id="lbl-ta-download">HTML Offline</span>
+            </button>
           </div>
         </div>
+        <div class="prep-paste-drawer" id="ta-paste-drawer" style="display:none">
+          <input type="text" id="ta-paste-name" class="prep-name-input" placeholder="Nombre del equipo" />
+          <textarea id="ta-paste-input" rows="5" placeholder="Pega cualquier Showdown Paste 66-SP u OTS (1 a 6 Pokémon)..."></textarea>
+        </div>
+        <div class="prep-status-row">
+          <span class="muted-xs" id="ta-status-msg">Selecciona un equipo para evaluar stats, resistencias y cobertura.</span>
+          <span class="tag-neutral" id="ta-meta-pill" style="display:none"></span>
+        </div>
       </div>
-      <div class="panel prep-stage-panel">
-        <iframe id="md-scout-iframe" class="prep-iframe" src="about:blank" title="Regulation M-D Meta Scout Report"></iframe>
+
+      <div id="ta-dashboard-body" class="ta-dashboard-body">
+        <div class="panel" style="padding:22px;text-align:center">
+          <span class="muted-sm">Selecciona un equipo para cargar el análisis...</span>
+        </div>
       </div>
     </div>
   </section>
@@ -944,9 +1065,9 @@
     <div class="tdb-wrap">
       <div class="hero-action-bar">
         <div class="hero-copy">
-          <div class="hero-title" id="lbl-tdb-title">🗄 Base de Equipos &amp; Rivales (DuckDB)</div>
+          <div class="hero-title" id="lbl-tdb-title">Base de Equipos y Rivales (DuckDB)</div>
           <div class="muted-sm" id="lbl-tdb-sub">
-            Bases separadas entre tus equipos propios y equipos rivales de Showdown (anonimizados con leyenda de Elo). Filtra por arquetipo, regulación o Pokémon.
+            Gestiona tus equipos propios y hojas rivales de Showdown localmente por regulación, arquetipo o Elo.
           </div>
         </div>
         <div class="hero-cta-group">
@@ -955,25 +1076,24 @@
         </div>
       </div>
 
-      <!-- Import Drawer -->
       <div class="panel tdb-import-drawer" id="tdb-import-drawer" style="display:none">
         <div class="panel-head">
-          <span class="panel-title" id="lbl-tdb-import-title">Guardar Nuevo Equipo en DuckDB</span>
+          <span class="panel-title" id="lbl-tdb-import-title">Guardar Equipo en DuckDB</span>
           <button class="btn btn-ghost btn-xs" id="btn-tdb-close-import" type="button">&times;</button>
         </div>
         <div class="panel-body">
           <div class="tdb-form-row">
-            <select id="tdb-imp-scope" class="prep-select-sm" title="Base destino">
+            <select id="tdb-imp-scope" class="prep-select-sm" title="Scope">
               <option value="own">Mis Equipos (Propio)</option>
               <option value="rival">Equipo Rival (Showdown / Scout)</option>
             </select>
-            <input type="text" id="tdb-imp-name" class="grow" placeholder="Nombre del equipo (ej. Char-Y Sun v5 o Showdown Rival)..." />
-            <select id="tdb-imp-reg" class="prep-select-sm" title="Regulación">
+            <input type="text" id="tdb-imp-name" class="grow" placeholder="Nombre del equipo..." />
+            <select id="tdb-imp-reg" class="prep-select-sm" title="Regulation">
+              <option value="Reg M-D" selected>Reg M-D</option>
               <option value="Reg M-C">Reg M-C</option>
-              <option value="Reg M-D">Reg M-D</option>
               <option value="Custom">Custom</option>
             </select>
-            <select id="tdb-imp-arch" class="prep-select-sm" title="Arquetipo">
+            <select id="tdb-imp-arch" class="prep-select-sm" title="Archetype">
               <option value="">Auto-detectar Arquetipo</option>
               <option value="Dual Weather">Dual Weather</option>
               <option value="Sun">Sun</option>
@@ -988,7 +1108,7 @@
             </select>
             <input type="number" id="tdb-imp-elo" class="prep-select-sm" style="width:110px" placeholder="Elo (opc.)" min="1000" max="2500" />
           </div>
-          <textarea id="tdb-imp-paste" rows="6" style="width:100%;margin-top:8px" placeholder="Pega aquí el Showdown Paste (66-SP o EV-less OTS)..."></textarea>
+          <textarea id="tdb-imp-paste" rows="6" style="width:100%;margin-top:8px" placeholder="Pega aquí el Showdown Paste (66-SP u OTS)..."></textarea>
           <div class="btn-row" style="margin-top:8px;justify-content:space-between">
             <span class="muted-xs" id="tdb-imp-status"></span>
             <button class="btn btn-greatball" id="btn-tdb-save-import" type="button">Guardar en DuckDB</button>
@@ -996,20 +1116,19 @@
         </div>
       </div>
 
-      <!-- Scope Split Tabs + Multi-Facet Filters -->
       <div class="panel">
         <div class="panel-body tdb-toolbar">
           <div class="seg-group" id="tdb-scope-tabs" role="tablist" aria-label="Database split">
-            <button class="seg-btn active" data-tdb-scope="own" id="btn-tdb-scope-own" type="button">🏠 Mis Equipos (<span id="tdb-count-own">0</span>)</button>
-            <button class="seg-btn" data-tdb-scope="rival" id="btn-tdb-scope-rival" type="button">🛡 Rivales Showdown (<span id="tdb-count-rival">0</span>)</button>
-            <button class="seg-btn" data-tdb-scope="all" id="btn-tdb-scope-all" type="button">📚 Todos (<span id="tdb-count-all">0</span>)</button>
+            <button class="seg-btn active" data-tdb-scope="own" id="btn-tdb-scope-own" type="button"><span id="lbl-tdb-scope-own">Mis Equipos</span> (<span id="tdb-count-own">0</span>)</button>
+            <button class="seg-btn" data-tdb-scope="rival" id="btn-tdb-scope-rival" type="button"><span id="lbl-tdb-scope-rival">Rivales</span> (<span id="tdb-count-rival">0</span>)</button>
+            <button class="seg-btn" data-tdb-scope="all" id="btn-tdb-scope-all" type="button"><span id="lbl-tdb-scope-all">Todos</span> (<span id="tdb-count-all">0</span>)</button>
           </div>
           <div class="tdb-filters-row">
-            <input type="text" id="tdb-search-input" class="ll-vault-search-input" placeholder="Buscar Pokémon, nombre o nota (ej. Incineroar, Charizard)..." autocomplete="off" />
-            <select id="tdb-filter-arch" class="prep-select-sm" title="Filtrar por Arquetipo">
+            <input type="text" id="tdb-search-input" class="ll-vault-search-input" placeholder="Buscar Pokémon o nombre..." autocomplete="off" />
+            <select id="tdb-filter-arch" class="prep-select-sm" title="Filter by Archetype">
               <option value="">Todos los Arquetipos</option>
             </select>
-            <select id="tdb-filter-reg" class="prep-select-sm" title="Filtrar por Regulación">
+            <select id="tdb-filter-reg" class="prep-select-sm" title="Filter by Regulation">
               <option value="">Todas las Regulaciones</option>
             </select>
             <input type="number" id="tdb-filter-elo" class="prep-select-sm" style="width:110px" placeholder="Elo mín." min="1000" max="2500" />
@@ -1017,26 +1136,111 @@
         </div>
       </div>
 
-      <!-- Results Cards Grid -->
       <div class="tdb-cards-grid" id="tdb-cards-grid"></div>
     </div>
   </section>
+
+  <!-- Resizable Docked Side Drawer: General-Purpose DuckDB Coach Chat -->
+  <div class="modal-backdrop qa-drawer-backdrop" id="coach-qa-modal" style="display:none" role="dialog" aria-modal="false" aria-labelledby="lbl-qa-modal-title">
+    <div class="qa-drawer-shell qa-resizable-drawer" id="qa-drawer-card">
+      <div class="qa-resize-handle" id="qa-resize-handle" title="Drag to resize panel"></div>
+      <div class="qa-drawer-inner">
+      <div class="panel-head">
+        <div class="btn-row" style="flex-wrap:wrap">
+          <svg class="ui-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span class="panel-title" id="lbl-qa-modal-title">Coach Porygon — Chat VGC &amp; DuckDB</span>
+          <span class="tag-neutral" id="qa-source-badge">DuckDB Live</span>
+        </div>
+        <div class="btn-row">
+          <select id="qa-scope-select" class="prep-select-xs" title="DuckDB context scope">
+            <option value="all" selected id="opt-qa-scope-all">Todo DuckDB</option>
+            <option value="active_team" id="opt-qa-scope-team">Equipo Activo</option>
+          </select>
+          <button class="btn btn-ghost btn-xs" id="btn-qa-clear" type="button" title="Clear chat">Limpiar</button>
+          <button class="btn btn-ghost btn-xs" id="btn-qa-expand" type="button" title="Toggle wide panel">&harr;</button>
+          <button class="btn btn-ghost btn-xs" id="btn-close-qa-modal" type="button" aria-label="Close">&times;</button>
+        </div>
+      </div>
+      <div class="panel-body modal-body qa-drawer-body">
+        <p class="muted-xs" id="lbl-qa-modal-desc" style="margin:0 0 8px 0">
+          Consulta stats de la Pokédex, uso de torneos, cualquiera de tus equipos guardados, telemetría global o estrategia general VGC con consultas SQL de solo lectura sobre DuckDB.
+        </p>
+        <div class="qa-context-strip" id="qa-context-strip"></div>
+        <div class="qa-starters-row" id="qa-starters-row"></div>
+        <div class="qa-chat-feed" id="qa-chat-feed"></div>
+        <div class="qa-input-row">
+          <input type="text" id="qa-question-input" class="grow" placeholder="Pregunta sobre cualquier Pokémon, meta, equipo guardado o turno..." autocomplete="off" />
+          <button class="btn btn-greatball" id="btn-qa-send" type="button">Enviar</button>
+        </div>
+      </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local LLM (Ollama / Witness) Settings Modal -->
+  <div class="modal-backdrop" id="llm-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="lbl-llm-modal-title">
+    <div class="modal-card llm-modal-card">
+      <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="panel-title" id="lbl-llm-modal-title">Configuración LLM Local (Ollama)</span>
+          <span class="tag-neutral" id="llm-modal-badge">...</span>
+        </div>
+        <button class="btn btn-ghost" id="btn-close-llm-modal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="panel-body modal-body">
+        <p class="muted-sm" id="lbl-llm-modal-desc" style="margin:0 0 10px 0">
+          Conecta un modelo Ollama local para notas de turno y chat general con acceso SQL de solo lectura a DuckDB. Si Ollama está apagado, se usa el modo determinista local.
+        </p>
+
+        <div class="llm-form-grid">
+          <label class="llm-field">
+            <span class="muted-xs" id="lbl-llm-endpoint">Endpoint Ollama / OpenAI-Compatible URL</span>
+            <input type="text" id="llm-endpoint-input" placeholder="http://127.0.0.1:11434" autocomplete="off" />
+          </label>
+          <div class="llm-field-row">
+            <label class="llm-field" style="flex:1">
+              <span class="muted-xs" id="lbl-llm-model">Modelo detectado (/api/tags)</span>
+              <select id="llm-model-select"></select>
+            </label>
+            <label class="llm-field" style="flex:1">
+              <span class="muted-xs" id="lbl-llm-model-custom">O nombre exacto de modelo</span>
+              <input type="text" id="llm-model-custom" placeholder="qwen2.5:3b-instruct" autocomplete="off" />
+            </label>
+          </div>
+          <label class="check-inline" style="margin-top:4px">
+            <input type="checkbox" id="chk-llm-auto-comment" checked />
+            <span id="lbl-llm-auto-comment">Generar notas breves automáticamente al terminar análisis</span>
+          </label>
+        </div>
+
+        <div class="modal-actions" style="margin-top:12px">
+          <button class="btn btn-greatball" id="btn-llm-test" type="button">Probar Conexión</button>
+          <button class="btn btn-emerald" id="btn-llm-save" type="button">Guardar en DuckDB</button>
+          <button class="btn btn-ghost" id="btn-llm-refresh" type="button">Refrescar Modelos</button>
+        </div>
+
+        <div class="muted-xs" id="llm-modal-status" style="margin-top:8px"></div>
+        <div class="llm-test-result-box" id="llm-test-result-box" style="display:none"></div>
+        <div class="llm-offline-help" id="llm-offline-help" style="display:none"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Bug Report Modal -->
   <div class="modal-backdrop" id="bug-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="lbl-bug-modal-title">
     <div class="modal-card">
       <div class="panel-head">
-        <span class="panel-title" id="lbl-bug-modal-title">Reportar Bug / Generar Log Diagnóstico</span>
+        <span class="panel-title" id="lbl-bug-modal-title">Reporte Diagnóstico</span>
         <button class="btn btn-ghost" id="btn-close-bug-modal" type="button" aria-label="Close">&times;</button>
       </div>
       <div class="panel-body modal-body">
         <p class="muted-sm" id="lbl-bug-modal-desc" style="margin:0 0 8px 0">
-          Describe el error o jugada extraña. Se adjuntará automáticamente el estado del turno, hardware, replay y últimos logs del Tensor Core.
+          Describe el problema; se adjuntará el estado del turno, hardware y últimos logs del motor.
         </p>
-        <textarea id="bug-user-message" rows="4" placeholder="Ej. En el Turno 5 bajo Sol el motor propuso un movimiento inesperado..."></textarea>
+        <textarea id="bug-user-message" rows="4" placeholder="Describe el comportamiento observado..."></textarea>
 
         <div class="modal-actions">
-          <button class="btn btn-greatball" id="btn-generate-bug-log" type="button">Generar Bug Log</button>
+          <button class="btn btn-greatball" id="btn-generate-bug-log" type="button">Generar Log</button>
           <a class="btn btn-email" id="link-email-bug-log" href="mailto:esquedevil94@gmail.com" style="display:none">
             Enviar correo a esquedevil94@gmail.com
           </a>
@@ -1050,18 +1254,18 @@
     </div>
   </div>
 
-  <!-- Legal, IP Disclaimer & Third-Party Credits Modal -->
+  <!-- Legal Modal -->
   <div class="modal-backdrop" id="legal-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="lbl-legal-modal-title">
     <div class="modal-card legal-modal-card">
       <div class="panel-head">
-        <span class="panel-title" id="lbl-legal-modal-title">⚖ Aviso Legal, Propiedad Intelectual y Créditos de Terceros</span>
+        <span class="panel-title" id="lbl-legal-modal-title">Aviso Legal, Propiedad Intelectual y Créditos</span>
         <button class="btn btn-ghost" id="btn-close-legal-modal" type="button" aria-label="Close">&times;</button>
       </div>
       <div class="panel-body modal-body legal-modal-body" id="legal-modal-content"></div>
     </div>
   </div>
 
-  <!-- Persistent Global Fan-Made Legal, Community Thanks & Vendor Credits Footer -->
+  <!-- Persistent Footer -->
   <footer class="studio-footer" id="studio-footer" aria-label="Legal notice, community thanks, and third-party credits">
     <div class="footer-community-strip" id="footer-community-strip">
       <div class="community-logos-pair">
@@ -1075,14 +1279,14 @@
         </span>
       </div>
       <span class="community-thanks-text" id="lbl-footer-community">
-        Agradecimiento especial a los grupos Pokémmunity y PokéMex por su apoyo y comentarios para mejorar la app.
+        Agradecimiento especial a Pokémmunity y PokéMex por su retroalimentación competitiva.
       </span>
     </div>
     <div class="studio-footer-bottom">
       <div class="studio-footer-left">
-        <span class="footer-fan-pill" id="lbl-footer-fan-pill">FAN-MADE · 100% NO COMERCIAL</span>
+        <span class="footer-fan-pill" id="lbl-footer-fan-pill">FAN-MADE · NO COMERCIAL</span>
         <span class="studio-footer-copy" id="lbl-footer-disclaimer">
-          Proyecto hecho por fans para fans, nunca monetizado. Pokémon, nombres y sprites © Nintendo / Creatures Inc. / GAME FREAK inc. / The Pokémon Company. Sin afiliación ni patrocinio oficial.
+          Proyecto fan-made sin fines de lucro. Pokémon, nombres y sprites © Nintendo / Creatures Inc. / GAME FREAK inc. / The Pokémon Company.
         </span>
       </div>
       <div class="studio-footer-right">
@@ -1093,7 +1297,7 @@
           <a href="https://www.munchstats.com/" target="_blank" rel="noopener noreferrer">MunchStats</a> ·
           PyTorch · DuckDB · SciPy/HiGHS · NumPy · MiniRacer
         </span>
-        <button class="btn btn-ghost btn-xs" id="btn-open-legal-modal" type="button">⚖ Legal y Créditos</button>
+        <button class="btn btn-ghost btn-xs" id="btn-open-legal-modal" type="button">Legal y Créditos</button>
       </div>
     </div>
   </footer>

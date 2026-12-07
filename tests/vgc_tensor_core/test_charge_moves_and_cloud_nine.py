@@ -23,7 +23,6 @@ from __future__ import annotations
 import unittest
 import numpy as np
 
-from engine.db_registry import get_registry
 from engine.vgc_tensor_core.compiler import (
     ShowdownTensorCompiler,
 )
@@ -32,18 +31,12 @@ from engine.vgc_tensor_core.schema_and_tables import (
     FIELD_DIM,
     FieldIdx,
     HAS_TORCH,
-    ItemID,
     MON_DIM,
-    MOVE_DIM,
-    MOVES_PER_MON,
     MonIdx,
     MoveIdx,
     ROSTER_SLOTS,
     SLOT_TRAINER_1_A,
-    SLOT_TRAINER_1_B,
     SLOT_TRAINER_2_A,
-    SLOT_TRAINER_2_B,
-    TYPE_TO_IDX,
     WEATHER_TO_IDX,
     build_bilinear_lookup_tables,
 )

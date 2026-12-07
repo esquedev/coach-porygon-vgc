@@ -25,7 +25,6 @@ if str(SRC_DIR) not in sys.path:
 
 from engine.vgc_tensor_core.schema_and_tables import (
     BilinearLookupTables,
-    CANONICAL_TERRAINS,
     CANONICAL_TYPES,
     CANONICAL_WEATHERS,
     FIELD_DIM,
@@ -127,7 +126,7 @@ class TestSchemaAndTables(unittest.TestCase):
         """Verify exact tensor dimensions and ensure zero overlapping feature channels."""
         self.assertEqual(FIELD_DIM, 26)
         self.assertEqual(ROSTER_SLOTS, 8)
-        self.assertEqual(MON_DIM, 96)
+        self.assertEqual(MON_DIM, 98)
         self.assertEqual(MOVES_PER_MON, 4)
         self.assertEqual(MOVE_DIM, 60)
 
@@ -149,9 +148,12 @@ class TestSchemaAndTables(unittest.TestCase):
         self.assertEqual(MonIdx.YAWN_ACTIVE, 93)
         self.assertEqual(MonIdx.GLAIVE_RUSH_VULN, 94)
         self.assertEqual(MonIdx.CHARGE_ACTIVE, 95)
+        self.assertEqual(MonIdx.COMMANDING_FLAG, 96)
+        self.assertEqual(MonIdx.COMMANDED_FORM, 97)
         mask_list = _to_list(self.tables.switch_persist_mask)
         self.assertEqual(mask_list[MonIdx.DISGUISE_INTACT], 1.0)
-        for ch_idx in range(MonIdx.LAST_MOVE_FAILED, MON_DIM):
+        self.assertEqual(mask_list[MonIdx.COMMANDED_FORM], 1.0)
+        for ch_idx in range(MonIdx.LAST_MOVE_FAILED, MonIdx.COMMANDED_FORM):
             self.assertEqual(mask_list[ch_idx], 0.0)
         self.assertEqual(MoveIdx.IS_CONTACT, 56)
         self.assertEqual(MoveIdx.IS_SLICING, 57)

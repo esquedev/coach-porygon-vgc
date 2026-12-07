@@ -18,16 +18,9 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from engine.vgc_tensor_core.compiler import (
-    CHOICE_BASE_ALLY_START,
-    CHOICE_BASE_OPP_A_START,
-    CHOICE_BASE_OPP_B_START,
-    CHOICE_MEGA_ALLY_START,
-    CHOICE_MEGA_OPP_A_START,
-    CHOICE_MEGA_OPP_B_START,
     CHOICE_SWITCH_BENCH1,
     CHOICE_SWITCH_BENCH2,
     SIDE_ACTIONS,
-    SLOT_CHOICES,
     ShowdownTensorCompiler,
 )
 from engine.vgc_tensor_core.schema_and_tables import (
@@ -40,9 +33,7 @@ from engine.vgc_tensor_core.schema_and_tables import (
     MoveIdx,
     ROSTER_SLOTS,
     SLOT_TRAINER_1_A,
-    SLOT_TRAINER_1_B,
     SLOT_TRAINER_2_A,
-    SLOT_TRAINER_2_B,
 )
 
 

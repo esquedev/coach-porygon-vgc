@@ -1,16 +1,51 @@
 (function () {
   "use strict";
 
+  const UI_CONFIG = {
+    QRE_BETA_MIN: 0.5,
+    QRE_BETA_MAX: 20.0,
+    QRE_BETA_DEFAULT: 4.0,
+    QRE_BETA_STEP: 0.5,
+    SP_MAX_PER_STAT: 32,
+    SP_TOTAL_BUDGET: 66,
+    DEFAULT_LEAD_PAIRS: 225,
+    DEFAULT_MODES_PER_CELL: 36,
+  };
+
+  const UI_ICONS = {
+    check: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+    alert: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>',
+    refresh: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>',
+    download: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>',
+    close: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>',
+    dot: '<svg class="ui-ico" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>',
+  };
+
+  function normalizeTeamFolderSlug(raw) {
+    const clean = String(raw || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    return clean;
+  }
+
   const state = {
     app: null,
     activeStep: "home",
     activeCoachTab: "advice",
     lang: localStorage.getItem("porygon_lang") || "es",
     style: localStorage.getItem("porygon_style") || "vgc",
-    qreBeta: Math.max(0.5, Math.min(20.0, Number(localStorage.getItem("porygon_qre_beta")) || 4.0)),
+    activeRegulation: "reg_md",
+    showdownNicknames: "",
+    qreBeta: Math.max(
+      UI_CONFIG.QRE_BETA_MIN,
+      Math.min(UI_CONFIG.QRE_BETA_MAX, Number(localStorage.getItem("porygon_qre_beta")) || UI_CONFIG.QRE_BETA_DEFAULT)
+    ),
     qreFormulaOpen: false,
-    mdScoutLoaded: false,
     rawReplayText: "",
+    bo1Replay: null, // { filename, raw_input } — strictly 1-game native Bo1 CTS state
+    pendingPovPayload: null, // { mode, raw_input, filename, replays, detected_players }
     bo3Replays: [],
     bo3GamesMeta: [],
     activeGameIndex: 0,
@@ -22,8 +57,24 @@
     t2Validation: null,
     t2Inference: null,
     t2UserSpreads: {},
+    coachMatchMode: "bo1_cts", // "bo1_cts" | "bo3_ots"
+    t2CtsVisualEdit: true,
+    t2CtsDirty: false,
+    catalogOptions: null,
+    analyticsModeFilter: "all",
     currentTurn: 1,
     turnResults: {},
+    llmCommentsByTurn: {},
+    llmMeta: null,
+    llmStatus: null,
+    llmEndpoint: "",
+    llmModel: "",
+    llmAutoComment: true,
+    llmGeneratingAll: false,
+    llmGeneratingTurn: null,
+    selectedAnalyticsMatch: null,
+    analyticsMatchTurns: null,
+    analyticsTurnFilter: "all",
     pipelineLogs: [],
     matchSummary: null,
     activeStream: null,
@@ -31,7 +82,15 @@
     playerPaused: true,
     jsErrors: [],
     lastBugReport: null,
-    prevStepBeforePrep: "home",
+    tdbExpandedIds: new Set(),
+    teamAnalyzer: {
+      usePaste: false,
+      useMega: true,
+      topN: 20,
+      data: null,
+      loading: false,
+      token: null,
+    },
     prep: {
       kind: "speed_tiers",
       topN: 50,
@@ -45,6 +104,7 @@
       t1UsePaste: false,
       t2Mode: "full", // "full" | "scout"
       t2UsePaste: false,
+      expandedSets: { t1: false, t2: false },
       scoutReplays: [],
       t2Inference: null,
       t2UserSpreads: {},
@@ -248,15 +308,7 @@
     const titleLbl = isSci
       ? (isEs ? "LQRE Racionalidad (β):" : "LQRE Rationality (β):")
       : (isEs ? "Nivel del rival humano:" : "Human rival precision:");
-    const valLbl = isSci
-      ? `β = ${beta.toFixed(1)}`
-      : beta <= 2.0
-        ? (isEs ? `Casual (${beta.toFixed(1)})` : `Casual (${beta.toFixed(1)})`)
-        : beta <= 5.5
-          ? (isEs ? `Ladder (${beta.toFixed(1)})` : `Ladder (${beta.toFixed(1)})`)
-          : beta <= 11.0
-            ? (isEs ? `Top Cut (${beta.toFixed(1)})` : `Top Cut (${beta.toFixed(1)})`)
-            : (isEs ? `Élite (${beta.toFixed(1)})` : `Elite (${beta.toFixed(1)})`);
+    const valLbl = formatQreBetaValueLabel(beta);
     const helpBtnLbl = isSci
       ? (isEs ? "? Fórmula LQRE" : "? LQRE Formula")
       : (isEs ? "? ¿Cómo funciona?" : "? How it works");
@@ -275,7 +327,7 @@
       <div class="qre-beta-top">
         <div class="qre-beta-slider-wrap">
           <strong style="font-size:11px;white-space:nowrap">${escapeHtml(titleLbl)}</strong>
-          <input class="qre-beta-slider" type="range" min="0.5" max="20.0" step="0.5" value="${beta.toFixed(1)}" aria-label="${escapeHtml(titleLbl)}" />
+          <input class="qre-beta-slider" type="range" min="${UI_CONFIG.QRE_BETA_MIN}" max="${UI_CONFIG.QRE_BETA_MAX}" step="${UI_CONFIG.QRE_BETA_STEP}" value="${beta.toFixed(1)}" aria-label="${escapeHtml(titleLbl)}" />
           <span class="qre-beta-val">${escapeHtml(valLbl)}</span>
         </div>
         <div class="qre-presets">
@@ -287,30 +339,84 @@
     </div>`;
   }
 
+  function formatQreBetaValueLabel(beta) {
+    const isEs = state.lang === "es";
+    const isSci = state.style === "scientific";
+    if (isSci) return `β = ${beta.toFixed(1)}`;
+    if (beta <= 2.0) return `Casual (${beta.toFixed(1)})`;
+    if (beta <= 5.5) return `Ladder (${beta.toFixed(1)})`;
+    if (beta <= 11.0) return `Top Cut (${beta.toFixed(1)})`;
+    return isEs ? `Élite (${beta.toFixed(1)})` : `Elite (${beta.toFixed(1)})`;
+  }
+
+  function syncQreBetaBarInPlace(rootEl, beta) {
+    if (!rootEl) return;
+    const slider = rootEl.querySelector(".qre-beta-slider");
+    if (slider && document.activeElement !== slider) {
+      slider.value = beta.toFixed(1);
+    }
+    const valEl = rootEl.querySelector(".qre-beta-val");
+    if (valEl) {
+      valEl.textContent = formatQreBetaValueLabel(beta);
+    }
+    rootEl.querySelectorAll(".qre-preset-btn").forEach((btn) => {
+      const pv = Number(btn.dataset.qrePreset) || UI_CONFIG.QRE_BETA_DEFAULT;
+      btn.classList.toggle("active", Math.abs(beta - pv) < 0.25);
+    });
+  }
+
+  let _qreRafId = 0;
+
   function bindQreBetaControl(rootEl, onChange) {
     if (!rootEl) return;
     const slider = rootEl.querySelector(".qre-beta-slider");
     if (slider) {
       slider.addEventListener("input", () => {
-        const nextVal = Math.max(0.5, Math.min(20.0, Number(slider.value) || 4.0));
+        const nextVal = Math.max(
+          UI_CONFIG.QRE_BETA_MIN,
+          Math.min(UI_CONFIG.QRE_BETA_MAX, Number(slider.value) || UI_CONFIG.QRE_BETA_DEFAULT)
+        );
+        state.qreBeta = nextVal;
+        syncQreBetaBarInPlace(rootEl, nextVal);
+        if (_qreRafId) cancelAnimationFrame(_qreRafId);
+        _qreRafId = requestAnimationFrame(() => {
+          _qreRafId = 0;
+          onChange({ fromDrag: true });
+        });
+      });
+      slider.addEventListener("change", () => {
+        const nextVal = Math.max(
+          UI_CONFIG.QRE_BETA_MIN,
+          Math.min(UI_CONFIG.QRE_BETA_MAX, Number(slider.value) || UI_CONFIG.QRE_BETA_DEFAULT)
+        );
         state.qreBeta = nextVal;
         localStorage.setItem("porygon_qre_beta", String(nextVal));
-        onChange();
+        syncQreBetaBarInPlace(rootEl, nextVal);
+        onChange({ fromDrag: true });
       });
     }
     rootEl.querySelectorAll(".qre-preset-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const nextVal = Math.max(0.5, Math.min(20.0, Number(btn.dataset.qrePreset) || 4.0));
+        const nextVal = Math.max(
+          UI_CONFIG.QRE_BETA_MIN,
+          Math.min(UI_CONFIG.QRE_BETA_MAX, Number(btn.dataset.qrePreset) || UI_CONFIG.QRE_BETA_DEFAULT)
+        );
         state.qreBeta = nextVal;
         localStorage.setItem("porygon_qre_beta", String(nextVal));
-        onChange();
+        syncQreBetaBarInPlace(rootEl, nextVal);
+        onChange({ fromDrag: false });
       });
     });
     const toggle = rootEl.querySelector(".qre-help-toggle");
     if (toggle) {
       toggle.addEventListener("click", () => {
         state.qreFormulaOpen = !state.qreFormulaOpen;
-        onChange();
+        const card = rootEl.querySelector(".qre-formula-card");
+        if (card) {
+          card.style.display = state.qreFormulaOpen ? "block" : "none";
+        } else {
+          onChange({ fromDrag: false });
+        }
       });
     }
   }
@@ -331,6 +437,100 @@
       ? `<img class="item-sprite" src="${escapeHtml(itemSpriteUrl)}" title="${escapeHtml(itemName || "")}" alt="${escapeHtml(itemName || "")}" loading="lazy" />`
       : "";
     return `<span class="sprite-pair">${monImg}${itemImg}</span>`;
+  }
+
+  const MOVE_TYPE_COLORS = {
+    Normal: ["#64748b", "rgba(148,163,184,0.22)", "rgba(148,163,184,0.45)"],
+    Fire: ["#f97316", "rgba(249,115,22,0.20)", "rgba(251,146,60,0.50)"],
+    Water: ["#38bdf8", "rgba(56,189,248,0.20)", "rgba(56,189,248,0.50)"],
+    Grass: ["#4ade80", "rgba(74,222,128,0.20)", "rgba(74,222,128,0.50)"],
+    Electric: ["#facc15", "rgba(250,204,21,0.20)", "rgba(250,204,21,0.50)"],
+    Ice: ["#67e8f9", "rgba(103,232,249,0.20)", "rgba(103,232,249,0.50)"],
+    Fighting: ["#ef4444", "rgba(239,68,68,0.20)", "rgba(248,113,113,0.50)"],
+    Poison: ["#c084fc", "rgba(192,132,252,0.20)", "rgba(192,132,252,0.50)"],
+    Ground: ["#d97706", "rgba(217,119,6,0.22)", "rgba(245,158,11,0.50)"],
+    Flying: ["#7dd3fc", "rgba(125,211,252,0.20)", "rgba(125,211,252,0.48)"],
+    Psychic: ["#f472b6", "rgba(244,114,182,0.20)", "rgba(244,114,182,0.50)"],
+    Bug: ["#a3e635", "rgba(163,230,53,0.20)", "rgba(163,230,53,0.48)"],
+    Rock: ["#b45309", "rgba(180,83,9,0.24)", "rgba(217,119,6,0.52)"],
+    Ghost: ["#818cf8", "rgba(129,140,248,0.22)", "rgba(129,140,248,0.50)"],
+    Dragon: ["#6366f1", "rgba(99,102,241,0.24)", "rgba(129,140,248,0.55)"],
+    Dark: ["#94a3b8", "rgba(51,65,85,0.45)", "rgba(148,163,184,0.45)"],
+    Steel: ["#cbd5e1", "rgba(148,163,184,0.24)", "rgba(203,213,225,0.50)"],
+    Fairy: ["#f9a8d4", "rgba(249,168,212,0.20)", "rgba(244,114,182,0.50)"],
+  };
+
+  function _normalizeMonMoves(mon) {
+    const raw = (mon && mon.moves) || [];
+    return raw.slice(0, 4).map((mv) =>
+      typeof mv === "string"
+        ? { name: mv, type: "Normal" }
+        : { name: String(mv.name || ""), type: String(mv.type || "Normal") }
+    );
+  }
+
+  function renderGraphicalMonStripHtml(mons, opts = {}) {
+    const isEs = state.lang === "es";
+    const toggleAttr = opts.toggleAttr || "";
+    return `<div class="gfx-mon-strip">${(mons || [])
+      .map((m) => {
+        const moves = _normalizeMonMoves(m);
+        const moveNames = moves.map((x) => x.name).filter(Boolean);
+        const tipParts = [
+          m.species + (m.item ? ` @ ${m.item}` : ""),
+          [m.ability, m.nature].filter(Boolean).join(" · "),
+          moveNames.length ? moveNames.join(" / ") : "",
+          m.sp_summary || "",
+        ].filter(Boolean);
+        const pipsHtml = moves.length
+          ? `<div class="gfx-move-pips">${moves
+              .map((mv) => {
+                const pal = MOVE_TYPE_COLORS[mv.type] || MOVE_TYPE_COLORS.Normal;
+                return `<span class="gfx-move-pip" style="background:${pal[0]}" title="${escapeHtml(mv.name)} (${escapeHtml(mv.type)})"></span>`;
+              })
+              .join("")}</div>`
+          : "";
+        const subTxt = m.item || m.ability || (isEs ? "Sin objeto" : "No item");
+        return `<button type="button" class="gfx-mon-tile" ${toggleAttr} title="${escapeHtml(tipParts.join("\n"))}">
+          ${spritePairHtml(m.sprite_url, m.item_sprite_url, m.species, m.item)}
+          <div class="gfx-mon-meta">
+            <span class="gfx-mon-name">${escapeHtml(m.species)}</span>
+            <span class="gfx-mon-item">${escapeHtml(subTxt)}</span>
+            ${pipsHtml}
+          </div>
+        </button>`;
+      })
+      .join("")}</div>`;
+  }
+
+  function renderGraphicalOtsSheetHtml(mons, isEs) {
+    return `<div class="gfx-ots-grid">${(mons || [])
+      .map((m) => {
+        const moves = _normalizeMonMoves(m);
+        const subMeta = [m.ability, m.nature, m.sp_summary].filter(Boolean).join(" · ");
+        const movesHtml = moves.length
+          ? `<div class="gfx-ots-moves">${moves
+              .map((mv) => {
+                const pal = MOVE_TYPE_COLORS[mv.type] || MOVE_TYPE_COLORS.Normal;
+                return `<span class="gfx-move-pill" style="background:${pal[1]};border-color:${pal[2]}" title="${escapeHtml(mv.name)} (${escapeHtml(mv.type)})">${escapeHtml(mv.name)}</span>`;
+              })
+              .join("")}</div>`
+          : `<div class="muted-xs">${isEs ? "Sin movimientos registrados" : "No moves recorded"}</div>`;
+        return `<div class="gfx-ots-card">
+          <div class="gfx-ots-head">
+            ${spritePairHtml(m.sprite_url, m.item_sprite_url, m.species, m.item)}
+            <div class="gfx-ots-id">
+              <div class="gfx-ots-species">
+                <span>${escapeHtml(m.species)}</span>
+                ${m.item ? `<span class="gfx-ots-item-tag">${escapeHtml(m.item)}</span>` : ""}
+              </div>
+              <div class="gfx-ots-sub" title="${escapeHtml(subMeta)}">${escapeHtml(subMeta || (isEs ? "OTS básico" : "Basic OTS"))}</div>
+            </div>
+          </div>
+          ${movesHtml}
+        </div>`;
+      })
+      .join("")}</div>`;
   }
 
   function getTermInfo(termKey, fallbackLabel, useShort) {
@@ -360,11 +560,8 @@
   // Navigation & Full 4-Mode Translation (ES/EN x VGC/Scientific)
   // -------------------------------------------------------------------------
   function setStep(stepName) {
-    if (stepName === "prep" && state.activeStep !== "prep") {
-      state.prevStepBeforePrep = state.activeStep || "home";
-    }
     state.activeStep = stepName;
-    ["home", "setup", "pipeline", "review", "prep", "lead-lab", "analytics", "md-scout", "team-db"].forEach((s) => {
+    ["home", "setup", "pipeline", "review", "prep", "lead-lab", "analytics", "team-analyzer", "team-db"].forEach((s) => {
       const view = $(`view-${s}`);
       if (view) view.classList.toggle("active", s === stepName);
     });
@@ -386,24 +583,27 @@
             ? "lead-lab"
             : stepName === "analytics"
               ? "analytics"
-              : stepName === "md-scout"
-                ? "md-scout"
+              : stepName === "team-analyzer"
+                ? "team-analyzer"
                 : stepName === "team-db"
                   ? "team-db"
                   : stepName === "prep"
                     ? (state.prep.kind === "damage_matrix" ? "damage" : "speed")
                     : "home";
     if ($("btn-go-home")) $("btn-go-home").classList.toggle("active", activeHubKey === "home");
-    ["speed", "damage", "bo3", "lead-lab", "analytics", "md-scout", "team-db"].forEach((k) => {
+    ["speed", "damage", "bo3", "lead-lab", "analytics", "team-analyzer", "team-db"].forEach((k) => {
       const pill = $(`nav-hub-${k}`);
       if (pill) pill.classList.toggle("active", k === activeHubKey);
     });
+    if (stepName === "home") {
+      refreshTrainingProgress();
+    }
     if (stepName === "review") {
       requestAnimationFrame(syncCoachPanelHeight);
     }
   }
 
-  const COACH_TABS = ["advice", "details", "matrix", "board", "graph"];
+  const COACH_TABS = ["advice", "details", "matrix", "board", "graph", "telemetry"];
 
   function syncCoachPanelHeight() {
     const playerPanel = $("review-player-panel");
@@ -474,61 +674,135 @@
   function applyAllTranslations() {
     const isEs = state.lang === "es";
     const isSci = state.style === "scientific";
+    const homeRegLabel = (state.activeRegulation || "reg_md") === "reg_mc" ? "Regulation M-C" : "Regulation M-D";
+    const regShortLabel = (state.activeRegulation || "reg_md") === "reg_mc" ? "REG M-C" : "REG M-D";
+    document.documentElement.lang = isEs ? "es" : "en";
 
     $("btn-lang-es").classList.toggle("active", isEs);
     $("btn-lang-en").classList.toggle("active", !isEs);
     $("btn-style-vgc").classList.toggle("active", !isSci);
     $("btn-style-sci").classList.toggle("active", isSci);
     $("btn-style-sci").textContent = isEs ? "Científico" : "Scientific";
+    if ($("lbl-brand-sub")) $("lbl-brand-sub").textContent = `${regShortLabel} · TENSOR CORE`;
+    if ($("btn-go-home")) {
+      $("btn-go-home").title = isEs
+        ? "Volver al Command Hub de Coach Porygon VGC"
+        : "Back to Coach Porygon VGC Command Hub";
+    }
 
     $("lbl-step-1").textContent = isEs ? "Partida y Equipos" : "Match & Teams";
     $("lbl-step-2").textContent = isEs ? "Ejecución" : "Pipeline";
     $("lbl-step-3").textContent = isEs ? "Revisión" : "Review";
 
+    const isBo1Mode = state.coachMatchMode === "bo1_cts";
+    if ($("lbl-mode-bo1-kicker")) $("lbl-mode-bo1-kicker").textContent = isEs ? "LADDER / PRÁCTICA" : "LADDER / PRACTICE";
+    if ($("lbl-mode-bo1-title")) $("lbl-mode-bo1-title").textContent = "Bo1 Closed Sheet (CTS)";
+    if ($("lbl-mode-bo1-desc")) {
+      $("lbl-mode-bo1-desc").textContent = isEs
+        ? "1 replay · Infiere y edita el set rival (objeto, moves, 66-SP)."
+        : "1 replay · Infer & edit rival items, moves, and 66-SP.";
+    }
+    if ($("lbl-mode-bo3-kicker")) $("lbl-mode-bo3-kicker").textContent = isEs ? "TORNEO / SERIE" : "TOURNAMENT / SERIES";
+    if ($("lbl-mode-bo3-title")) $("lbl-mode-bo3-title").textContent = "Bo3 Open Sheet (OTS)";
+    if ($("lbl-mode-bo3-desc")) {
+      $("lbl-mode-bo3-desc").textContent = isEs
+        ? "1–3 replays (G1–G3) · Acota 66-SP sobre hoja abierta."
+        : "1–3 replays (G1–G3) · Clamp 66-SP on open sheets.";
+    }
+
     $("lbl-setup-replay-title").textContent = isEs
-      ? "Configurar Replay y Equipos Full OTS (Regulation M-C)"
-      : "Configure Replay & Full OTS Teams (Regulation M-C)";
-    $("btn-toggle-raw-replay").textContent = isEs ? "Pegar Log / HTML" : "Paste Log / HTML";
-    $("btn-load-sample").textContent = isEs ? "Partida de Ejemplo" : "Sample Match";
-    $("lbl-dropzone-title").textContent = isEs
-      ? "Arrastra aquí 1 a 3 Replays (Bo1 o serie Bo3: .html, .log, .txt)"
-      : "Drop 1 to 3 Replay files (Bo1 or Bo3 series: .html, .log, .txt)";
-    $("lbl-dropzone-sub").textContent = isEs
-      ? "Sube Game 1, Game 2 y Game 3 juntos para combinar todas las pistas de daño y velocidad en un solo 66-SP rival"
-      : "Upload Game 1, Game 2, and Game 3 together to pool all damage & speed clues into one shared 66-SP opponent sheet";
-    $("lbl-pick-file").textContent = isEs ? "Seleccionar replay(s)" : "Choose replay(s)";
-    $("btn-change-replay").textContent = isEs ? "Cambiar replay(s)" : "Change replay(s)";
+      ? `Replay Coach — ${isBo1Mode ? "Bo1 Closed Sheet" : "Bo3 Open Sheet"} (${homeRegLabel})`
+      : `Replay Coach — ${isBo1Mode ? "Bo1 Closed Sheet" : "Bo3 Open Sheet"} (${homeRegLabel})`;
+    if ($("lbl-my-nicknames")) {
+      $("lbl-my-nicknames").textContent = isEs ? "Tus Nicknames de Showdown:" : "Your Showdown Nicknames:";
+    }
+    if ($("setup-my-nicknames")) {
+      $("setup-my-nicknames").placeholder = isEs
+        ? "Ej: treces_gc, MiAltLadder (separados por coma)"
+        : "e.g. treces_gc, MyLadderAlt (comma-separated)";
+    }
+    if ($("lbl-nickname-privacy-note")) {
+      $("lbl-nickname-privacy-note").textContent = isEs
+        ? "Guardados localmente en DuckDB."
+        : "Stored locally in DuckDB.";
+    }
+    if ($("setup-status-msg") && !state.previewData) {
+      $("setup-status-msg").textContent = isEs
+        ? "Carga un replay o usa la partida de ejemplo para comenzar."
+        : "Upload a replay or load the sample match to begin.";
+    }
+    if ($("raw-replay-textarea")) {
+      $("raw-replay-textarea").placeholder = isEs
+        ? "Pega aquí el contenido del replay (.html o protocolo |turn|)..."
+        : "Paste replay contents here (.html or raw |turn| log)...";
+    }
+    if ($("btn-parse-raw-replay")) {
+      $("btn-parse-raw-replay").textContent = isEs ? "Cargar texto" : "Load text";
+    }
+    if ($("lbl-compute-mode")) $("lbl-compute-mode").textContent = isEs ? "Motor:" : "Compute:";
+    if ($("t1-card-title") && !state.previewData) {
+      $("t1-card-title").textContent = isEs ? "Tu Equipo (trainer_1)" : "Your Team (trainer_1)";
+    }
+    if ($("t2-card-title") && !state.previewData) {
+      $("t2-card-title").textContent = isEs ? "Equipo Rival (trainer_2)" : "Opponent Team (trainer_2)";
+    }
+    if ($("lbl-t1-save-db")) $("lbl-t1-save-db").textContent = isEs ? "Guardar en DB:" : "Save to DB:";
+    if ($("lbl-t2-save-db")) $("lbl-t2-save-db").textContent = isEs ? "Guardar en DB:" : "Save to DB:";
+    if ($("t1-save-name")) $("t1-save-name").placeholder = isEs ? "Nombre del equipo" : "Team name";
+    if ($("t2-save-name")) $("t2-save-name").placeholder = isEs ? "Nombre del equipo rival" : "Opponent team name";
+    if ($("t1-paste-input")) {
+      $("t1-paste-input").placeholder = isEs
+        ? "Pega el Showdown Paste completo (66-SP) de trainer_1..."
+        : "Paste full 66-SP Showdown team for trainer_1...";
+    }
+    if ($("t2-paste-input")) {
+      $("t2-paste-input").placeholder = isEs
+        ? "Pega la hoja del rival (Especie, Objeto, Habilidad, Naturaleza, Movimientos)..."
+        : "Paste opponent sheet (Species, Item, Ability, Nature, Moves)...";
+    }
+    if ($("lbl-btn-paste-replay")) {
+      $("lbl-btn-paste-replay").textContent = isEs ? "Pegar Log / HTML" : "Paste Log / HTML";
+    }
+    if ($("lbl-btn-load-sample")) {
+      $("lbl-btn-load-sample").textContent = isEs ? "Partida de Ejemplo" : "Sample Match";
+    }
+    if ($("home-db-pill") && state.app) {
+      const nR = (state.app.rosters || []).length;
+      $("home-db-pill").textContent = isEs ? `DuckDB · ${nR} Equipos` : `DuckDB · ${nR} Teams`;
+    }
+    setCoachMatchMode(state.coachMatchMode || "bo1_cts", true);
+    $("btn-change-replay").textContent = isEs ? "Cambiar replay" : "Change replay";
     $("lbl-pov-select").textContent = isEs ? "Perspectiva:" : "Coach POV:";
     $("lbl-k-select").textContent = getTermInfo("rng_samples", "RNG", true).label + ":";
     if ($("lbl-two-ply")) {
       $("lbl-two-ply").textContent = isEs ? "2-Ply (Turn+2)" : "2-Ply Lookahead";
     }
-    $("lbl-launch-btn").textContent = isEs ? "Iniciar Análisis Tensor Core →" : "Run Tensor Core Analysis →";
+    $("lbl-launch-btn").textContent = isEs ? "Ejecutar Auditoría →" : "Run Match Audit →";
 
     ["t1", "t2"].forEach((side) => {
       $(`${side}-search-input`).placeholder = isEs
-        ? "Filtrar por Pokémon o nombre (ej. Charizard Garchomp)..."
-        : "Filter by Pokémon or team name (e.g. Charizard Garchomp)...";
+        ? "Filtrar por Pokémon o nombre..."
+        : "Filter by Pokémon or team name...";
       if ($(`btn-${side}-infer`)) {
-        $(`btn-${side}-infer`).textContent =
-          side === "t2"
-            ? (isEs ? "Resolver 66-SP" : "Solve 66-SP")
-            : (isEs ? "Resolver 66-SP" : "Solve 66-SP");
+        $(`btn-${side}-infer`).textContent = isEs ? "Resolver 66-SP" : "Solve 66-SP";
       }
-      $(`btn-${side}-toggle-paste`).textContent = isEs ? "Pegar OTS" : "Paste OTS";
+      $(`btn-${side}-toggle-paste`).textContent = isEs ? "Pegar Paste" : "Paste Sheet";
       $(`btn-${side}-clear`).textContent = isEs ? "Limpiar" : "Clear";
       $(`btn-${side}-validate`).textContent = isEs ? "Aplicar" : "Apply";
     });
+    if ($("btn-t2-toggle-sliders")) {
+      $("btn-t2-toggle-sliders").textContent = state.t2AllSlidersExpanded
+        ? (isEs ? "Ocultar SP" : "Hide SP")
+        : (isEs ? "Sliders SP" : "SP Sliders");
+    }
+    if ($("btn-t2-edit-inferred")) {
+      $("btn-t2-edit-inferred").textContent = isEs ? "Texto Paste" : "Raw Paste";
+    }
     if ($("btn-t2-autofill-all")) {
-      $("btn-t2-autofill-all").textContent = isEs ? "Auto-Completar" : "Auto-Fill Defaults";
+      $("btn-t2-autofill-all").textContent = isEs ? "Auto-SP" : "Auto-SP";
     }
     if ($("btn-t2-save-ephemeral")) {
-      $("btn-t2-save-ephemeral").textContent = isEs ? "Guardar en Biblioteca" : "Save to Library";
-    }
-    if ($("t2-clamped-sp-hint")) {
-      $("t2-clamped-sp-hint").textContent = isEs
-        ? "Los límites bloqueados (🔒) y acotados provienen de daño/velocidad reales del replay y no se pueden anular. Ajusta los SP restantes libremente."
-        : "Locked (🔒) and bounded intervals come directly from observed replay damage & speed proofs and cannot be overridden. Adjust remaining SP freely.";
+      $("btn-t2-save-ephemeral").textContent = isEs ? "Guardar Rival" : "Save Rival";
     }
 
     $("lbl-pipeline-title").textContent = isEs
@@ -538,11 +812,14 @@
     $("btn-restart-stream").textContent = isEs ? "Reiniciar" : "Restart";
     updatePipelineActionButtons();
     $("lbl-done-acc").textContent = isEs ? "PRECISIÓN" : "ACCURACY";
-    $("lbl-start-replay-btn").textContent = isEs ? "Ver Replay Sincronizado ▶" : "Start Synchronized Review ▶";
+    $("lbl-start-replay-btn").textContent = isEs ? "Abrir Revisión Sincronizada →" : "Open Synchronized Review →";
 
     $("lbl-bar-acc").textContent = isEs ? "PRECISIÓN" : "ACCURACY";
     $("lbl-autopause").textContent = isEs ? "Auto-Pausa en errores" : "Auto-Pause on mistakes";
-    $("lbl-export-csv").textContent = isEs ? "Exportar CSV" : "Export CSV";
+    if ($("lbl-review-drill-ll")) $("lbl-review-drill-ll").textContent = "Lead Lab 90×90";
+    if ($("lbl-review-open-an")) $("lbl-review-open-an").textContent = isEs ? "Analítica" : "Analytics";
+    if ($("lbl-review-ask-qa")) $("lbl-review-ask-qa").textContent = "Coach Chat";
+    $("lbl-export-csv").textContent = isEs ? "Sincronizar CSV" : "Sync CSV";
     $("btn-back-to-log").textContent = "Log";
     updatePlayPauseButton();
     $("btn-flip-pov").textContent = isEs ? "Invertir" : "Flip";
@@ -561,123 +838,149 @@
     }
     if ($("tab-btn-board")) $("tab-btn-board").textContent = isEs ? "Tablero" : "Board";
     if ($("tab-btn-graph")) $("tab-btn-graph").textContent = isEs ? "Curva" : (isSci ? "Curve" : "Graph");
-
-    if ($("lbl-prep-btn")) {
-      $("lbl-prep-btn").textContent = isEs ? "Herramientas Prep" : "Prep Tools";
+    if ($("tab-btn-telemetry")) {
+      $("tab-btn-telemetry").textContent = isSci
+        ? (isEs ? "Fidelidad & Telemetría" : "Fidelity & Telemetry")
+        : (isEs ? "Telemetría" : "Telemetry");
     }
+
+    if ($("lbl-topbar-ask-coach")) $("lbl-topbar-ask-coach").textContent = "Coach Chat";
+    if ($("btn-open-coach-qa")) {
+      $("btn-open-coach-qa").title = isEs
+        ? "Chat VGC de propósito general conectado a DuckDB"
+        : "General-purpose VGC chat connected to DuckDB";
+    }
+    if ($("topbar-active-team-select")) {
+      $("topbar-active-team-select").title = isEs
+        ? "Equipo Activo de Entrenamiento"
+        : "Active Training Team";
+    }
+
     if ($("lbl-nav-speed")) $("lbl-nav-speed").textContent = isEs ? "Velocidades" : "Speed Tiers";
     if ($("lbl-nav-damage")) $("lbl-nav-damage").textContent = isEs ? "Daño & KO" : "Damage Calcs";
-    if ($("lbl-nav-bo3")) $("lbl-nav-bo3").textContent = "Bo3 Coach";
-    if ($("lbl-nav-lead-lab")) $("lbl-nav-lead-lab").textContent = isEs ? "Lead Lab 90×90" : "90×90 Lead Lab";
+    if ($("lbl-nav-bo3")) $("lbl-nav-bo3").textContent = "Replay Coach";
+    if ($("lbl-nav-lead-lab")) $("lbl-nav-lead-lab").textContent = "Lead Lab 90×90";
     if ($("lbl-nav-analytics")) $("lbl-nav-analytics").textContent = isEs ? "Analítica" : "Analytics";
-    if ($("lbl-bo3-subtag")) $("lbl-bo3-subtag").textContent = isEs ? "🧠 BO3 REPLAY COACH" : "🧠 BO3 REPLAY COACH";
+    if ($("lbl-nav-team-db")) $("lbl-nav-team-db").textContent = isEs ? "Equipos DB" : "Team DB";
 
-    // Home Hub Hero + 4 CTA Cards bilingual copy
+    // Home Hub Hero + 7 Training-Stage CTA Cards (concise, zero decorative emojis)
     if ($("lbl-home-title")) {
-      $("lbl-home-title").textContent = isEs
-        ? "Coach Porygon VGC — Command Hub"
-        : "Coach Porygon VGC — Command Hub";
+      $("lbl-home-title").textContent = "Coach Porygon VGC";
     }
     if ($("lbl-home-sub")) {
       $("lbl-home-sub").textContent = isEs
-        ? "Suite competitiva local de Regulation M-C: tablas móviles offline Base64, auditoría Bo3 con Equilibrio de Nash / IEDS y Laboratorio Turno 1 de 90×90 modos."
-        : "Local Regulation M-C competitive suite: offline Base64 mobile prep tables, Bo3 Nash / IEDS replay audits, and a Factored 90×90 Turn-1 Lead & Bring Lab.";
+        ? `Suite VGC para ${homeRegLabel} · Cobertura, Hojas Offline, Lead Lab 90×90 y Replay Coach.`
+        : `${homeRegLabel} VGC Suite · Coverage, Offline Sheets, 90×90 Lead Lab, and Replay Coach.`;
     }
-    if ($("lbl-cta1-badge")) $("lbl-cta1-badge").textContent = isEs ? "HTML DINÁMICO · OFFLINE" : "DYNAMIC HTML · OFFLINE";
-    if ($("lbl-cta1-title")) $("lbl-cta1-title").textContent = isEs ? "Speed Tiers Dinámicos" : "Dynamic Speed Tiers";
+    if ($("lbl-cta1-badge")) $("lbl-cta1-badge").textContent = isEs ? "ETAPA 2 · VELOCIDADES" : "STAGE 2 · SPEED TIERS";
+    if ($("lbl-cta1-title")) $("lbl-cta1-title").textContent = "Speed Tiers";
     if ($("lbl-cta1-desc")) {
       $("lbl-cta1-desc").textContent = isEs
-        ? "Genera una tabla interactiva de velocidades Lv.50 (31 IVs) contra el Top 50 DuckDB con Tailwind, Icy Wind, Choice Scarf, Unburden, climas y cambios de Mega al instante."
-        : "Generate an interactive Lv.50 (31-IV) Speed Tiers table vs Top 50 DuckDB with Tailwind, Icy Wind, Choice Scarf, Unburden, Weather, and Mega speed shifts.";
+        ? "Velocidades Lv.50 vs Top 50 con Tailwind, Scarf, climas y Megas."
+        : "Lv.50 speeds vs Top 50 with Tailwind, Scarf, weather, and Megas.";
     }
-    if ($("lbl-cta1-meta")) $("lbl-cta1-meta").textContent = isEs ? "1-Click HTML móvil Base64 · Cero IA" : "1-Click Mobile Base64 HTML · Zero-AI";
+    if ($("lbl-cta1-meta")) $("lbl-cta1-meta").textContent = isEs ? "HTML Móvil" : "Mobile HTML";
 
-    if ($("lbl-cta2-badge")) $("lbl-cta2-badge").textContent = isEs ? "16 ROLLS SMOGON · OFFLINE" : "SMOGON 16-ROLL · OFFLINE";
-    if ($("lbl-cta2-title")) $("lbl-cta2-title").textContent = isEs ? "Matriz de Daño & KOs" : "Damage & KO Matrix";
+    if ($("lbl-cta2-badge")) $("lbl-cta2-badge").textContent = isEs ? "ETAPA 2 · DAÑO SMOGON" : "STAGE 2 · SMOGON DAMAGE";
+    if ($("lbl-cta2-title")) $("lbl-cta2-title").textContent = isEs ? "Matriz de Daño y KOs" : "Damage & KO Matrix";
     if ($("lbl-cta2-desc")) {
       $("lbl-cta2-desc").textContent = isEs
-        ? "Precalcula todos los rangos OHKO/2HKO exactos de tu equipo con Smogon Champions (5 Climas × 5 Campos × Pantallas) y llévalos en un HTML autónomo al torneo."
-        : "Pre-compute exact Smogon Champions 16-roll OHKO/2HKO ranges across all 5 Weathers × 5 Terrains & Screens and export a single-file tournament HTML.";
+        ? "16 rolls exactos OHKO/2HKO en 5 climas × 5 campos."
+        : "16-roll OHKO/2HKO benchmarks across 5 weathers × 5 terrains.";
     }
-    if ($("lbl-cta2-meta")) $("lbl-cta2-meta").textContent = isEs ? "1-Click HTML móvil Base64 · Cero IA" : "1-Click Mobile Base64 HTML · Zero-AI";
+    if ($("lbl-cta2-meta")) $("lbl-cta2-meta").textContent = isEs ? "Smogon Champions · HTML" : "Smogon Champions · HTML";
 
-    if ($("lbl-cta3-badge")) $("lbl-cta3-badge").textContent = isEs ? "TENSOR CORE · BO1 / BO3" : "TENSOR CORE · BO1 / BO3";
-    if ($("lbl-cta3-title")) $("lbl-cta3-title").textContent = "Bo3 Replay Coach";
+    if ($("lbl-cta3-badge")) $("lbl-cta3-badge").textContent = isEs ? "ETAPA 4 · BO1 CTS & BO3 OTS" : "STAGE 4 · BO1 CTS & BO3 OTS";
+    if ($("lbl-cta3-title")) $("lbl-cta3-title").textContent = "Replay Coach";
     if ($("lbl-cta3-desc")) {
-      $("lbl-cta3-desc").textContent = isEs
-        ? "Sube 1 a 3 replays de Showdown, deduce el 66-SP rival con límites exactos bloqueados y audita cada turno con el reproductor oficial sincronizado, IEDS, Nash y CVaR₁₀."
-        : "Upload 1–3 Showdown replays, infer opponent 66-SP with locked deterministic bounds, and audit every turn alongside the synced Showdown player, IEDS, Nash & CVaR₁₀.";
+      $("lbl-cta3-desc").textContent = isSci
+        ? (isEs
+            ? "Auditoría Nash, IEDS, QRE y CVaR₁₀ en Bo1 CTS y Bo3 OTS."
+            : "Nash, strict IEDS, QRE, and CVaR₁₀ audits for Bo1 CTS & Bo3 OTS.")
+        : (isEs
+            ? "Auditoría turno a turno en Bo1 CTS y series Bo3 OTS."
+            : "Turn-by-turn Bo1 CTS and Bo3 OTS coaching synced with Showdown.");
     }
-    if ($("lbl-cta3-meta")) $("lbl-cta3-meta").textContent = isEs ? "Reproductor Showdown + Explicación VGC/Científica" : "Synced Showdown Player + VGC / Scientific Coach";
+    if ($("lbl-cta3-meta")) $("lbl-cta3-meta").textContent = isEs ? "Bo1 CTS · Bo3 OTS · HUD" : "Bo1 CTS · Bo3 OTS · HUD";
 
-    if ($("lbl-cta4-badge")) $("lbl-cta4-badge").textContent = isEs ? "NUEVO · 90×90 (8,100 MODOS)" : "NEW · 90×90 (8,100 MODES)";
-    if ($("lbl-cta4-title")) $("lbl-cta4-title").textContent = isEs ? "Simulador de Leads Turno 1" : "Turn-1 Lead & Bring Lab";
+    if ($("lbl-cta4-badge")) $("lbl-cta4-badge").textContent = isEs ? "ETAPA 3 · TEAM PREVIEW" : "STAGE 3 · TEAM PREVIEW";
+    if ($("lbl-cta4-title")) $("lbl-cta4-title").textContent = "Lead Lab 90×90";
     if ($("lbl-cta4-desc")) {
       $("lbl-cta4-desc").textContent = isEs
-        ? "Enfrenta dos equipos de 6 Pokémon (66-SP o OTS + logs Bo3) y simula el Turno 1 para los 15×15 leads × 6×6 bancas en GPU para obtener tu Equilibrio de Nash de Team Preview."
-        : "Pit any two 6-Pokémon teams (Full 66-SP or OTS + Bo3 scouting logs) and simulate Turn 1 across all 15×15 leads × 6×6 benches on GPU for your Team-Preview Nash Equilibrium.";
+        ? "Simula 15×15 leads y 6×6 bancas para optimizar el Turno 1."
+        : "Simulates 15×15 leads × 6×6 benches for optimal Turn-1 plans.";
     }
-    if ($("lbl-cta4-meta")) $("lbl-cta4-meta").textContent = isEs ? "Heatmap 15×15 en vivo + Drilldown 6×6 + Audit K=128" : "Live 15×15 Heatmap + 6×6 Drilldown + Deep K=128 Audit";
+    if ($("lbl-cta4-meta")) $("lbl-cta4-meta").textContent = "Heatmap 15×15 · Playbook · Vault";
 
-    if ($("lbl-cta5-badge")) $("lbl-cta5-badge").textContent = isEs ? "TELEMETRÍA LOCAL · CSV POR EQUIPO" : "LOCAL TELEMETRY · PER-TEAM CSV";
-    if ($("lbl-cta5-title")) $("lbl-cta5-title").textContent = isEs ? "Analítica de Sesiones y Torneos Bo3" : "Bo3 Session & Tournament Analytics";
+    if ($("lbl-cta5-badge")) $("lbl-cta5-badge").textContent = isEs ? "ETAPA 5 · TELEMETRÍA" : "STAGE 5 · TELEMETRY";
+    if ($("lbl-cta5-title")) $("lbl-cta5-title").textContent = isEs ? "Analítica" : "Analytics";
     if ($("lbl-cta5-desc")) {
-      $("lbl-cta5-desc").textContent = isEs
-        ? "Crea carpetas por equipo, registra tus partidas auditadas desde Bo3 Coach y sigue tu Win Rate, curva de precisión Nash, errores por fase (Lead / Mid / Endgame) y efectividad por par de Leads."
-        : "Create team folders, log your audited Bo3 Coach matches, and track your Win Rate, Nash accuracy trendline, phase mistakes (Lead / Mid / Endgame), and Turn-1 lead pair win rates.";
+      $("lbl-cta5-desc").textContent = isSci
+        ? (isEs
+            ? "Precisión Nash, arrepentimiento medio, CVaR₁₀ y fases."
+            : "Nash accuracy, mean regret, CVaR₁₀ exposure, and phase leaks.")
+        : (isEs
+            ? "Win Rate, precisión, leads y errores por fase (Bo1 / Bo3)."
+            : "Win Rate, accuracy, leads, and phase leaks (Bo1 / Bo3).");
     }
-    if ($("lbl-cta5-meta")) $("lbl-cta5-meta").textContent = isEs ? "Guía paso a paso + Carpetas locales en data/telemetry/" : "Step-by-step walkthrough + Local folders in data/telemetry/";
+    if ($("lbl-cta5-meta")) $("lbl-cta5-meta").textContent = isEs ? "DuckDB + CSV · Filtro Bo1 / Bo3" : "DuckDB + CSV · Bo1 / Bo3 Filter";
 
-    // Lead Lab bilingual labels
+    // Lead Lab 4-mode labels
     if ($("lbl-ll-title")) {
-      $("lbl-ll-title").textContent = isEs
-        ? "🎯 Simulador de Leads & Brings Turno 1 (90×90 Nash)"
-        : "🎯 Turn-1 Lead & Bring Lab (Factored 90×90 Nash)";
+      $("lbl-ll-title").textContent = isSci
+        ? (isEs ? "Lead Lab Turno 1 (90×90 Nash)" : "Turn-1 Lead Lab (90×90 Nash)")
+        : (isEs ? "Lead Lab Turno 1 (90×90)" : "Turn-1 Lead Lab (90×90)");
     }
     if ($("lbl-ll-launch")) {
       $("lbl-ll-launch").textContent = state.leadLab.running
         ? (isEs ? "Simulando..." : "Simulating...")
-        : (isEs ? "Simular 90×90 Leads →" : "Run 90×90 Lead Nash →");
+        : isSci
+          ? (isEs ? "Resolver Nash 90×90 →" : "Solve 90×90 Nash →")
+          : (isEs ? "Simular 90×90 Leads →" : "Simulate 90×90 Leads →");
     }
-    if ($("btn-ll-cancel")) $("btn-ll-cancel").textContent = isEs ? "■ Detener" : "■ Stop";
-    if ($("btn-ll-cancel-bar")) $("btn-ll-cancel-bar").textContent = isEs ? "■ Detener" : "■ Stop";
+    if ($("btn-ll-cancel")) $("btn-ll-cancel").textContent = isEs ? "Detener" : "Stop";
+    if ($("btn-ll-cancel-bar")) $("btn-ll-cancel-bar").textContent = isEs ? "Detener" : "Stop";
     syncComputeModeSelectors();
-    if ($("lbl-ll-t1-title")) $("lbl-ll-t1-title").textContent = isEs ? "Tu Equipo (trainer_1 · 66-SP)" : "Your Team (trainer_1 · Full 66-SP)";
+    if ($("lbl-ll-t1-title")) $("lbl-ll-t1-title").textContent = isEs ? "Tu Equipo (trainer_1 · 66-SP)" : "Your Team (trainer_1 · 66-SP)";
     if ($("lbl-ll-t2-title")) $("lbl-ll-t2-title").textContent = isEs ? "Equipo Rival (trainer_2)" : "Opponent Team (trainer_2)";
     if ($("btn-ll-t2-mode-full")) $("btn-ll-t2-mode-full").textContent = "Full 66-SP";
-    if ($("btn-ll-t2-mode-scout")) $("btn-ll-t2-mode-scout").textContent = isEs ? "OTS + Logs Bo3" : "OTS + Bo3 Logs";
+    if ($("btn-ll-t2-mode-scout")) $("btn-ll-t2-mode-scout").textContent = isEs ? "Scouting Logs" : "Scouting Logs";
     if ($("lbl-ll-scout-hint")) {
       $("lbl-ll-scout-hint").textContent = isEs
-        ? "Sube 1 a 3 replays Bo3 del rival (.html, .log, .txt) para acotar su 66-SP con Smogon Champions"
-        : "Upload 1–3 opponent Bo3 replays (.html, .log, .txt) to infer clamped 66-SP via Smogon Champions";
+        ? "Sube 1 a 3 replays del rival para acotar su 66-SP con Smogon Champions"
+        : "Upload 1–3 opponent replays to clamp 66-SP via Smogon Champions";
     }
-    if ($("lbl-ll-scout-pick")) $("lbl-ll-scout-pick").textContent = isEs ? "Seleccionar logs Bo3" : "Select Bo3 Logs";
+    if ($("lbl-ll-scout-pick")) $("lbl-ll-scout-pick").textContent = isEs ? "Seleccionar replays" : "Select Replays";
     if ($("lbl-ll-solve-sp")) $("lbl-ll-solve-sp").textContent = isEs ? "Resolver 66-SP Rival" : "Solve Opponent 66-SP";
-    if ($("lbl-ll-podium-t1")) $("lbl-ll-podium-t1").textContent = isEs ? "🏆 Mejores Brings (Equilibrio de Nash 90×90)" : "🏆 Optimal Brings (Global 90×90 Nash)";
-    if ($("lbl-ll-podium-t2")) $("lbl-ll-podium-t2").textContent = isEs ? "🛡 Brings Más Peligrosos del Rival & Tu Counter" : "🛡 Opponent Top Brings & Best Counter-Lead";
+    if ($("lbl-ll-podium-t1")) {
+      $("lbl-ll-podium-t1").textContent = isSci
+        ? (isEs ? "Mejores Brings (Nash 90×90)" : "Optimal Brings (90×90 Nash)")
+        : (isEs ? "Tus Aperturas Más Sólidas (90×90)" : "Your Strongest Leads & Brings (90×90)");
+    }
+    if ($("lbl-ll-podium-t2")) $("lbl-ll-podium-t2").textContent = isEs ? "Brings Peligrosos del Rival y Respuesta" : "Opponent Top Brings & Best Counter";
     if ($("lbl-ll-heatmap-title")) {
       $("lbl-ll-heatmap-title").textContent = isEs
-        ? "Mapa de Calor de Leads (15×15 · Click en cualquier celda para ver sus 6×6 bancas)"
-        : "Lead-Pair Heatmap (15×15 · Click any cell to inspect its 6×6 Back-2 bench matrix)";
+        ? "Mapa de Calor de Leads (15×15 · Selecciona una celda para ver sus 6×6 bancas)"
+        : "Lead-Pair Heatmap (15×15 · Select any cell to inspect its 6×6 bench matrix)";
     }
     if ($("lbl-ll-leg-win")) $("lbl-ll-leg-win").textContent = isEs ? "+ Ventaja T1" : "+ T1 Adv";
     if ($("lbl-ll-leg-even")) $("lbl-ll-leg-even").textContent = isEs ? "Parejo" : "Even";
     if ($("lbl-ll-leg-lose")) $("lbl-ll-leg-lose").textContent = isEs ? "- Ventaja Rival" : "- Opp Adv";
     if ($("lbl-ll-deep-btn")) {
       $("lbl-ll-deep-btn").textContent = isEs
-        ? "⚡ Auditoría Profunda Turno 1 (Sin Poda · K=128)"
-        : "⚡ Run Deep Unpruned Turn-1 Audit (K=128)";
+        ? "Auditoría Profunda Turno 1 (K=128)"
+        : "Deep Turn-1 Audit (K=128)";
     }
-    if ($("lbl-ll-vault-btn")) $("lbl-ll-vault-btn").textContent = isEs ? "Matchup Vault" : "Matchup Vault";
+    if ($("lbl-ll-vault-btn")) $("lbl-ll-vault-btn").textContent = "Matchup Vault";
     if ($("lbl-ll-vault-title")) {
       $("lbl-ll-vault-title").textContent = isEs
-        ? "📚 Matchup Vault — Simulaciones 90×90 Guardadas (DuckDB)"
-        : "📚 Matchup Vault — Saved 90×90 Sweeps (DuckDB)";
+        ? "Matchup Vault — Simulaciones 90×90 (DuckDB)"
+        : "Matchup Vault — Saved 90×90 Sweeps (DuckDB)";
     }
     if ($("ll-vault-search")) {
       $("ll-vault-search").placeholder = isEs
-        ? "Buscar por Pokémon, nombre de equipo o etiqueta (ej. Incineroar, Regional)..."
-        : "Search by Pokémon, team name, or tag (e.g. Incineroar, Regional)...";
+        ? "Buscar Pokémon o nombre de equipo..."
+        : "Search Pokémon or team name...";
     }
     if ($("btn-ll-adv-all")) $("btn-ll-adv-all").textContent = isEs ? "Todos" : "All";
     if ($("btn-ll-adv-win")) $("btn-ll-adv-win").textContent = isEs ? "+ Ventaja" : "+ Advantage";
@@ -688,22 +991,22 @@
     if (state.leadLab.vaultOpen) renderLeadLabVaultList();
     updateLegalFooterAndModalCopy();
     if ($("btn-prep-back")) {
-      $("btn-prep-back").textContent = isEs ? "← Volver al Hub" : "← Back to Hub";
+      $("btn-prep-back").textContent = "← Hub";
     }
     if ($("lbl-prep-heading")) {
       $("lbl-prep-heading").textContent = isEs
-        ? "Herramientas Prep Offline (Cero IA)"
-        : "Offline Mobile Prep Tools (Zero-AI)";
+        ? "Hojas de Torneo Offline"
+        : "Offline Tournament Sheets";
     }
     if ($("btn-prep-kind-speed")) {
-      $("btn-prep-kind-speed").textContent = isEs ? "⚡ Velocidades" : "⚡ Speed Tiers";
+      $("btn-prep-kind-speed").textContent = isEs ? "Velocidades" : "Speed Tiers";
     }
     if ($("btn-prep-kind-damage")) {
-      $("btn-prep-kind-damage").textContent = isEs ? "💥 Matriz de Daño" : "💥 Damage & KO Matrix";
+      $("btn-prep-kind-damage").textContent = isEs ? "Matriz de Daño" : "Damage Matrix";
     }
     if ($("btn-prep-toggle-paste")) {
       $("btn-prep-toggle-paste").textContent = state.prep.usePaste
-        ? (isEs ? "Usar DuckDB" : "Use Saved Roster")
+        ? (isEs ? "Usar DuckDB" : "Saved Team")
         : (isEs ? "Pegar 66-SP" : "Paste 66-SP");
     }
     if ($("lbl-prep-generate")) {
@@ -711,87 +1014,283 @@
         ? (isEs ? "Calculando..." : "Computing...")
         : (isEs ? "Generar" : "Generate");
     }
-    if ($("lbl-nav-md-scout")) $("lbl-nav-md-scout").textContent = "Reg M-D";
+    if ($("lbl-nav-team-analyzer")) $("lbl-nav-team-analyzer").textContent = isEs ? "Analizador" : "Analyzer";
+    if ($("lbl-ta-open-speed")) $("lbl-ta-open-speed").textContent = isEs ? "Velocidades" : "Speed Tiers";
+    if ($("lbl-ta-open-damage")) $("lbl-ta-open-damage").textContent = isEs ? "Daño" : "Damage";
+    if ($("lbl-analytics-ask-qa")) $("lbl-analytics-ask-qa").textContent = "Coach Chat";
+    if ($("lbl-qa-modal-title")) {
+      $("lbl-qa-modal-title").textContent = isEs
+        ? "Coach Porygon — Chat VGC & DuckDB"
+        : "Coach Porygon — VGC & DuckDB Chat";
+    }
+    if ($("lbl-qa-modal-desc")) {
+      $("lbl-qa-modal-desc").textContent = isEs
+        ? "Pokédex, uso meta, equipos guardados y telemetría en vivo (DuckDB)."
+        : "Live Pokédex, meta usage, saved teams, and telemetry (DuckDB).";
+    }
+    if ($("opt-qa-scope-all")) $("opt-qa-scope-all").textContent = isEs ? "Todo DuckDB" : "All DuckDB";
+    if ($("opt-qa-scope-team")) $("opt-qa-scope-team").textContent = isEs ? "Equipo Activo" : "Active Team";
+    if ($("btn-qa-clear")) $("btn-qa-clear").textContent = isEs ? "Limpiar" : "Clear";
+    if ($("qa-question-input")) {
+      $("qa-question-input").placeholder = isEs
+        ? "Pregunta por cualquier Pokémon, meta, equipo guardado o turno..."
+        : "Ask about any Pokémon, meta usage, saved team, or turn...";
+    }
+    if ($("btn-qa-send")) $("btn-qa-send").textContent = isEs ? "Enviar" : "Send";
     if ($("lbl-cta6-badge")) {
-      $("lbl-cta6-badge").textContent = isEs ? "PREVIEW M-D · HTML BASE64 OFFLINE" : "REG M-D PREVIEW · OFFLINE BASE64";
+      $("lbl-cta6-badge").textContent = isEs ? "ETAPA 1 · COBERTURA" : "STAGE 1 · COVERAGE";
     }
     if ($("lbl-cta6-title")) {
-      $("lbl-cta6-title").textContent = isEs ? "Scout del Meta Regulation M-D" : "Regulation M-D Meta Scout";
+      $("lbl-cta6-title").textContent = isEs ? "Analizador de Equipo" : "Team Analyzer";
     }
     if ($("lbl-cta6-desc")) {
       $("lbl-cta6-desc").textContent = isEs
-        ? "Tier List proyectada combinando los añadidos oficiales confirmados de Regulation M-D y la ola de pronóstico comunitario, cruzados contra equipos reales Top Cut de DuckDB (incl. LAIC 2027)."
-        : "Projected Tier List combining confirmed Regulation M-D additions and the community forecast wave, cross-referenced against real DuckDB Top Cut teams (incl. LAIC 2027).";
+        ? "Stats Lv.50 (Base/Mega), 18 tipos con habilidades y amenazas meta."
+        : "Lv.50 stats (Base/Mega), ability-aware 18-type chart, and meta threats.";
     }
     if ($("lbl-cta6-meta")) {
       $("lbl-cta6-meta").textContent = isEs
-        ? "Confirmados vs. Rumor · 6 Blueprints DuckDB · 1-Click HTML"
-        : "Confirmed vs. Rumored · 6 DuckDB Blueprints · 1-Click HTML";
+        ? "18 Tipos · Top Meta · HTML Offline"
+        : "18 Types · Top Meta · Offline HTML";
     }
-    if ($("btn-md-scout-back")) $("btn-md-scout-back").textContent = isEs ? "← Volver al Hub" : "← Back to Hub";
-    if ($("lbl-md-scout-heading")) {
-      $("lbl-md-scout-heading").textContent = isEs
-        ? "🔮 Scout del Meta Regulation M-D (HTML Offline Base64)"
-        : "🔮 Regulation M-D Meta Scout (Offline Base64 HTML)";
+    if ($("lbl-cta7-badge")) {
+      $("lbl-cta7-badge").textContent = isEs ? "ETAPA 1 · BASE DE EQUIPOS" : "STAGE 1 · TEAM DATABASE";
     }
-    if ($("lbl-md-scout-download")) {
-      $("lbl-md-scout-download").textContent = isEs ? "⬇ Descargar HTML Offline" : "⬇ Download Offline HTML";
+    if ($("lbl-cta7-title")) {
+      $("lbl-cta7-title").textContent = isEs ? "Equipos y Rivales" : "Teams & Rivals";
     }
+    if ($("lbl-cta7-desc")) {
+      $("lbl-cta7-desc").textContent = isEs
+        ? "Equipos 66-SP propios y hojas rivales en DuckDB."
+        : "Your 66-SP rosters and Showdown rival sheets in DuckDB.";
+    }
+    if ($("lbl-cta7-meta")) {
+      $("lbl-cta7-meta").textContent = isEs
+        ? "Arquetipos · Regulación · Elo"
+        : "Archetypes · Regulation · Elo";
+    }
+    if ($("lbl-cta1-arrow")) $("lbl-cta1-arrow").textContent = isEs ? "Generar →" : "Generate →";
+    if ($("lbl-cta2-arrow")) $("lbl-cta2-arrow").textContent = isEs ? "Generar →" : "Generate →";
+    if ($("lbl-cta3-arrow")) $("lbl-cta3-arrow").textContent = isEs ? "Auditar →" : "Audit →";
+    if ($("lbl-cta4-arrow")) $("lbl-cta4-arrow").textContent = isEs ? "Simular →" : "Simulate →";
+    if ($("lbl-cta5-arrow")) $("lbl-cta5-arrow").textContent = isEs ? "Explorar →" : "Explore →";
+    if ($("lbl-cta6-arrow")) $("lbl-cta6-arrow").textContent = isEs ? "Analizar →" : "Analyze →";
+    if ($("lbl-cta7-arrow")) $("lbl-cta7-arrow").textContent = isEs ? "Abrir →" : "Open →";
+
+    // Team DB bilingual controls
+    if ($("lbl-tdb-title")) {
+      $("lbl-tdb-title").textContent = isEs ? "Base de Equipos y Rivales (DuckDB)" : "Team & Rival Database (DuckDB)";
+    }
+    if ($("lbl-tdb-sub")) {
+      $("lbl-tdb-sub").textContent = isEs
+        ? "Equipos propios y rivales por regulación, arquetipo o Elo."
+        : "Own and rival rosters by regulation, archetype, or Elo.";
+    }
+    if ($("btn-tdb-back")) $("btn-tdb-back").textContent = "← Hub";
+    if ($("btn-tdb-toggle-import")) $("btn-tdb-toggle-import").textContent = isEs ? "+ Importar Equipo" : "+ Import Team";
+    if ($("lbl-tdb-import-title")) {
+      $("lbl-tdb-import-title").textContent = isEs ? "Guardar Equipo en DuckDB" : "Save Team to DuckDB";
+    }
+    if ($("tdb-imp-scope") && $("tdb-imp-scope").options.length >= 2) {
+      $("tdb-imp-scope").options[0].textContent = isEs ? "Mis Equipos (Propio)" : "My Teams (Own)";
+      $("tdb-imp-scope").options[1].textContent = isEs ? "Equipo Rival (Showdown / Scout)" : "Rival Team (Showdown / Scout)";
+    }
+    if ($("tdb-imp-name")) {
+      $("tdb-imp-name").placeholder = isEs ? "Nombre del equipo..." : "Team name...";
+    }
+    if ($("tdb-imp-arch") && $("tdb-imp-arch").options.length > 0) {
+      $("tdb-imp-arch").options[0].textContent = isEs ? "Auto-detectar Arquetipo" : "Auto-detect Archetype";
+    }
+    if ($("tdb-imp-elo")) $("tdb-imp-elo").placeholder = isEs ? "Elo (opc.)" : "Elo (opt.)";
+    if ($("tdb-imp-paste")) {
+      $("tdb-imp-paste").placeholder = isEs
+        ? "Pega aquí el Showdown Paste (66-SP u OTS)..."
+        : "Paste Showdown team here (66-SP or OTS)...";
+    }
+    if ($("btn-tdb-save-import")) $("btn-tdb-save-import").textContent = isEs ? "Guardar en DuckDB" : "Save to DuckDB";
+    if ($("lbl-tdb-scope-own")) $("lbl-tdb-scope-own").textContent = isEs ? "Mis Equipos" : "Own Teams";
+    if ($("lbl-tdb-scope-rival")) $("lbl-tdb-scope-rival").textContent = isEs ? "Rivales" : "Rivals";
+    if ($("lbl-tdb-scope-all")) $("lbl-tdb-scope-all").textContent = isEs ? "Todos" : "All";
+    if ($("tdb-search-input")) {
+      $("tdb-search-input").placeholder = isEs ? "Buscar Pokémon o nombre..." : "Search Pokémon or name...";
+    }
+    if ($("tdb-filter-arch") && $("tdb-filter-arch").options.length > 0) {
+      $("tdb-filter-arch").options[0].textContent = isEs ? "Todos los Arquetipos" : "All Archetypes";
+    }
+    if ($("tdb-filter-reg") && $("tdb-filter-reg").options.length > 0) {
+      $("tdb-filter-reg").options[0].textContent = isEs ? "Todas las Regulaciones" : "All Regulations";
+    }
+    if ($("tdb-filter-elo")) $("tdb-filter-elo").placeholder = isEs ? "Elo mín." : "Min Elo";
+
+    // Local LLM Modal copy
+    if ($("lbl-llm-modal-title")) {
+      $("lbl-llm-modal-title").textContent = isEs
+        ? "Configuración LLM Local (Ollama)"
+        : "Local LLM Settings (Ollama)";
+    }
+    if ($("lbl-llm-modal-desc")) {
+      $("lbl-llm-modal-desc").textContent = isEs
+        ? "Notas de turno y chat general conectados a DuckDB (solo lectura)."
+        : "Turn notes and general VGC chat connected to read-only DuckDB.";
+    }
+    if ($("lbl-llm-endpoint")) {
+      $("lbl-llm-endpoint").textContent = isEs
+        ? "Endpoint Ollama / OpenAI-Compatible URL"
+        : "Ollama / OpenAI-Compatible Endpoint URL";
+    }
+    if ($("lbl-llm-model")) {
+      $("lbl-llm-model").textContent = isEs ? "Modelo detectado (/api/tags)" : "Detected Model (/api/tags)";
+    }
+    if ($("lbl-llm-model-custom")) {
+      $("lbl-llm-model-custom").textContent = isEs ? "O nombre exacto de modelo" : "Or exact model name";
+    }
+    if ($("lbl-llm-auto-comment")) {
+      $("lbl-llm-auto-comment").textContent = isEs
+        ? "Generar notas breves automáticamente al terminar análisis"
+        : "Auto-generate concise turn notes after match analysis";
+    }
+    if ($("btn-llm-test")) $("btn-llm-test").textContent = isEs ? "Probar Conexión" : "Test Connection";
+    if ($("btn-llm-save")) $("btn-llm-save").textContent = isEs ? "Guardar en DuckDB" : "Save to DuckDB";
+    if ($("btn-llm-refresh")) $("btn-llm-refresh").textContent = isEs ? "Refrescar Modelos" : "Refresh Models";
+    renderLlmStatusPill();
+    updateReviewLlmBanner();
+
+    if ($("ll-status-msg") && !state.leadLab.running && !state.leadLab.result) {
+      $("ll-status-msg").textContent = isEs
+        ? `Simula los 8,100 modos de Team Preview (${homeRegLabel}) en GPU/CPU.`
+        : `Simulate all 8,100 Team-Preview modes (${homeRegLabel}) on GPU/CPU.`;
+    }
+    if ($("ll-preset-select") && $("ll-preset-select").options.length >= 3) {
+      $("ll-preset-select").options[0].textContent = isEs ? "Rápido (K=16)" : "Fast (K=16)";
+      $("ll-preset-select").options[1].textContent = isEs ? "Balanceado (K=32)" : "Balanced (K=32)";
+      $("ll-preset-select").options[2].textContent = isEs ? "Torneo (K=48)" : "Tournament (K=48)";
+    }
+    if ($("btn-ll-cache-load")) $("btn-ll-cache-load").textContent = isEs ? "Cargar del Vault" : "Load Cached";
+    if ($("btn-ll-cache-rerun")) $("btn-ll-cache-rerun").textContent = isEs ? "Recalcular" : "Re-Run";
+    if ($("lbl-ll-playbook-title")) {
+      $("lbl-ll-playbook-title").textContent = isEs
+        ? "Playbook Turno 1: Tus Leads vs. Leads del Rival"
+        : "Turn-1 Playbook: Your Leads vs. Opponent Leads";
+    }
+    if ($("btn-ll-pb-by-mine")) {
+      $("btn-ll-pb-by-mine").textContent = isEs ? "Mi Lead → Rivales" : "My Lead → Rivals";
+    }
+    if ($("btn-ll-pb-by-opp")) {
+      $("btn-ll-pb-by-opp").textContent = isEs ? "Lead Rival → Mis Leads" : "Rival Lead → My Leads";
+    }
+    if ($("lbl-ll-deep-batch")) {
+      $("lbl-ll-deep-batch").textContent = isEs ? "Auditar K=128 Todos" : "Audit K=128 All";
+    }
+    if ($("lbl-ll-submatrix-hint")) {
+      $("lbl-ll-submatrix-hint").textContent = isEs
+        ? "Matriz 6×6 de Back-2 (selecciona una celda para ver su apertura Turno 1):"
+        : "6×6 Back-2 Matrix (select any cell to inspect its Turn-1 opening):";
+    }
+    if ($("btn-ll-t2-reset-all")) $("btn-ll-t2-reset-all").textContent = "Auto-SP";
+    if ($("ll-t1-paste-input")) {
+      $("ll-t1-paste-input").placeholder = isEs
+        ? "Pega tu Showdown Paste completo (66-SP) de trainer_1..."
+        : "Paste your full 66-SP Showdown team for trainer_1...";
+    }
+    if ($("ll-t2-paste-input")) {
+      $("ll-t2-paste-input").placeholder = isEs
+        ? "Pega el Showdown Paste completo (66-SP) de trainer_2..."
+        : "Paste full 66-SP Showdown team for trainer_2...";
+    }
+    if ($("ll-t2-ots-input")) {
+      $("ll-t2-ots-input").placeholder = isEs
+        ? "(Opcional si los replays incluyen |showteam|) Pega aquí el OTS del rival..."
+        : "(Optional if replays include |showteam|) Paste opponent OTS here...";
+    }
+    if ($("btn-resume-stream")) $("btn-resume-stream").textContent = isEs ? "Continuar" : "Resume";
+    if ($("btn-resume-replay")) $("btn-resume-replay").textContent = isEs ? "Continuar" : "Continue";
+    if ($("autopause-toast-text") && !state.matchSummary) {
+      $("autopause-toast-text").textContent = isEs ? "Replay pausado en un turno clave." : "Replay paused on a key turn.";
+    }
+    if ($("btn-prev-turn")) $("btn-prev-turn").title = isEs ? "Turno anterior (←)" : "Previous turn (←)";
+    if ($("btn-next-turn")) $("btn-next-turn").title = isEs ? "Turno siguiente (→)" : "Next turn (→)";
+    if ($("ta-paste-name")) {
+      $("ta-paste-name").placeholder = isEs ? "Nombre del equipo" : "Team name";
+    }
+    if ($("ta-paste-input")) {
+      $("ta-paste-input").placeholder = isEs
+        ? "Pega cualquier Showdown Paste 66-SP u OTS (1 a 6 Pokémon)..."
+        : "Paste any 66-SP or OTS Showdown team (1 to 6 Pokémon)...";
+    }
+    if ($("ta-status-msg") && !state.teamAnalyzer.data) {
+      $("ta-status-msg").textContent = isEs
+        ? "Selecciona un equipo para evaluar stats, resistencias y cobertura."
+        : "Select a team to inspect stats, resistances, and coverage.";
+    }
+    if ($("prep-status-msg") && !state.prep.token) {
+      $("prep-status-msg").textContent = isEs
+        ? "Selecciona un equipo y pulsa Generar."
+        : "Select a team and click Generate.";
+    }
+    if ($("btn-ta-back")) $("btn-ta-back").textContent = "← Hub";
+    if ($("lbl-ta-heading")) {
+      $("lbl-ta-heading").textContent = isEs ? "Analizador de Equipo" : "Team Analyzer";
+    }
+    if ($("lbl-ta-analyze")) $("lbl-ta-analyze").textContent = isEs ? "Analizar" : "Analyze";
+    if ($("lbl-ta-download")) $("lbl-ta-download").textContent = isEs ? "HTML Offline" : "Offline HTML";
+    if ($("btn-ta-toggle-paste")) {
+      $("btn-ta-toggle-paste").textContent = state.teamAnalyzer.usePaste
+        ? (isEs ? "Usar DuckDB" : "Saved Team")
+        : (isEs ? "Pegar 66-SP" : "Paste 66-SP");
+    }
+    if ($("btn-analytics-export-csv")) {
+      $("btn-analytics-export-csv").textContent = "CSV";
+    }
+    if ($("btn-an-mode-all")) $("btn-an-mode-all").textContent = isEs ? "Todos" : "All";
     if ($("lbl-prep-download")) {
-      $("lbl-prep-download").textContent = isEs
-        ? "⬇ Descargar HTML Offline"
-        : "⬇ Download Offline HTML";
+      $("lbl-prep-download").textContent = isEs ? "Descargar HTML" : "Download HTML";
     }
     if ($("lbl-prep-paste-hint")) {
       $("lbl-prep-paste-hint").textContent = isEs
-        ? "Pega cualquier Showdown Paste Reg M-C (66-SP o OTS)"
-        : "Paste any Regulation M-C 66-SP or OTS Showdown team";
+        ? "Showdown Paste Reg M-C / M-D (66-SP u OTS)"
+        : "Reg M-C / M-D Showdown Paste (66-SP or OTS)";
     }
     if ($("prep-paste-name")) {
-      $("prep-paste-name").placeholder = isEs
-        ? "Nombre del equipo (ej. Rain Archaludon Reg M-C)"
-        : "Team display name (e.g. Rain Archaludon Reg M-C)";
+      $("prep-paste-name").placeholder = isEs ? "Nombre del equipo" : "Team name";
     }
     if ($("lbl-prep-empty-title")) {
       $("lbl-prep-empty-title").textContent = isEs
-        ? "Generador Instantáneo de Tablas Móviles Offline"
-        : "Instant Offline Mobile Prep Generator";
+        ? "Tablas Móviles Autónomas"
+        : "Standalone Mobile Prep Sheets";
     }
     if ($("lbl-prep-empty-sub")) {
       $("lbl-prep-empty-sub").textContent = isEs
-        ? "Calcula Velocidades Lv.50 (31 IVs) y Matrices de Daño con 16 rolls exactos de Smogon Champions (5 Climas × 5 Campos) sin suscripción de IA y descárgalos en un solo HTML Base64 para tu teléfono."
-        : "Compute exact Lv.50 31-IV Speed Tiers and Smogon Champions 16-roll Damage Matrices (all 5 Weathers × 5 Terrains) with zero AI subscription and download a single-file Base64 HTML for your phone.";
+        ? "Velocidades Lv.50 y 16 rolls de daño Smogon en un HTML portátil."
+        : "Lv.50 speeds and 16-roll Smogon damage calcs in one portable HTML.";
     }
     if ($("lbl-analytics-modal-title")) {
       $("lbl-analytics-modal-title").textContent = isEs
-        ? "📊 Analítica de Sesiones y Torneos Bo3"
-        : "📊 Bo3 Session & Tournament Analytics";
+        ? "Analítica de Partidas"
+        : "Match Analytics";
     }
     if ($("lbl-analytics-sub")) {
       $("lbl-analytics-sub").textContent = isEs
-        ? "Registra tus partidas por carpeta de equipo en data/telemetry/ y detecta tendencias de precisión, leads y errores por fase."
-        : "Log audited replays by team folder in data/telemetry/ to track Win Rate, accuracy trends, lead performance, and phase mistakes.";
+        ? "Métricas unificadas Bo1 CTS y Bo3 OTS (DuckDB + CSV)."
+        : "Unified Bo1 CTS & Bo3 OTS metrics (DuckDB + CSV).";
     }
     if ($("analytics-new-team-input")) {
-      $("analytics-new-team-input").placeholder = isEs
-        ? "Nueva carpeta (ej. mi_equipo_v1)"
-        : "New folder (e.g. my_team_v1)";
+      $("analytics-new-team-input").placeholder = isEs ? "Nueva carpeta..." : "New folder...";
     }
     if ($("btn-analytics-create-team")) $("btn-analytics-create-team").textContent = isEs ? "+ Crear" : "+ Create";
-    if ($("btn-analytics-toggle-guide")) $("btn-analytics-toggle-guide").textContent = isEs ? "? Cómo funciona" : "? How it works";
+    if ($("btn-analytics-toggle-guide")) $("btn-analytics-toggle-guide").textContent = isEs ? "Guía" : "Guide";
     if ($("btn-analytics-hide-guide")) $("btn-analytics-hide-guide").textContent = isEs ? "Ocultar" : "Hide";
     if ($("lbl-analytics-guide-title")) {
       $("lbl-analytics-guide-title").textContent = isEs
-        ? "🧭 Guía Rápida: Cómo usar Analítica y Telemetría de Sesiones"
-        : "🧭 Quick Walkthrough: How Session Analytics & Telemetry Work";
+        ? "Cómo funciona la Telemetría Unificada"
+        : "How Unified Match Telemetry Works";
     }
     if ($("btn-analytics-go-bo3")) {
-      $("btn-analytics-go-bo3").textContent = isEs ? "🧠 Ir a Bo3 Replay Coach →" : "🧠 Open Bo3 Replay Coach →";
+      $("btn-analytics-go-bo3").textContent = isEs ? "Abrir Replay Coach →" : "Open Replay Coach →";
     }
     if ($("lbl-analytics-storage-note")) {
       $("lbl-analytics-storage-note").textContent = isEs
-        ? "Los CSVs se guardan 100% localmente en data/telemetry/<equipo>/battles_telemetry.csv (sin nube)."
-        : "CSVs are stored 100% locally in data/telemetry/<team>/battles_telemetry.csv (no cloud upload).";
+        ? "Guardado localmente en DuckDB y data/telemetry/<equipo>/battles_telemetry.csv."
+        : "Stored locally in DuckDB and data/telemetry/<team>/battles_telemetry.csv.";
     }
     if ($("btn-refresh-analytics")) {
       $("btn-refresh-analytics").textContent = isEs ? "Actualizar" : "Refresh";
@@ -800,7 +1299,6 @@
     if (state.activeStep === "analytics") {
       loadAndRenderAnalytics();
     }
-    if ($("lbl-bug-btn")) $("lbl-bug-btn").textContent = isEs ? "Reportar Bug" : "Report Bug";
     if ($("btn-open-bug-modal")) {
       const bugTip = isEs ? "Reportar Bug / Log Diagnóstico" : "Report Bug / Diagnostic Log";
       $("btn-open-bug-modal").title = bugTip;
@@ -841,12 +1339,22 @@
       renderTurnPanel(state.turnResults[state.currentTurn]);
     }
     renderTimeline();
+    populateLeadLabRosterSelects();
     updateLeadLabControlsUI();
+    renderTeamDbCards();
+    if (state.teamAnalyzer.data) {
+      renderTeamAnalyzerDashboard();
+    }
     if (state.leadLab.t2Inference) {
       renderLeadLabClampedSpPanel();
     }
+    renderActiveTeamAndTrainingRoadmap();
+    if ($("coach-qa-modal") && $("coach-qa-modal").style.display !== "none") {
+      renderCoachQaContextAndStarters();
+    }
     if (state.leadLab.result) {
       renderLeadLabPodium(state.leadLab.result);
+      renderLeadLabPlaybook();
       renderLeadLabDrilldown();
     }
   }
@@ -896,7 +1404,7 @@
       box.innerHTML = `<div class="muted-xs" style="padding:6px 8px">${
         rosters.length
           ? (isEs ? "Ningún equipo guardado coincide con ese filtro." : "No saved team matches that filter.")
-          : (isEs ? "No hay equipos guardados aún. Usa 'Pegar OTS' para añadir uno." : "No saved teams yet. Click 'Paste OTS' to add one.")
+          : (isEs ? "No hay equipos guardados aún. Usa 'Pegar Paste' para añadir uno." : "No saved teams yet. Click 'Paste Sheet' to add one.")
       }</div>`;
       return;
     }
@@ -984,6 +1492,7 @@
     }
     renderSavedTeamsList(side);
     validateAndRenderSide(side, found.paste_text);
+    updateLaunchReadiness();
   }
 
   function clearSideSelection(side) {
@@ -1000,6 +1509,200 @@
     }
     renderSavedTeamsList(side);
     renderOtsMonGrid(`${side}-ots-mon-grid`, `${side}-sp-status`, null);
+    updateLaunchReadiness();
+  }
+
+  function hasActiveTrainer1Team() {
+    if (state.selectedRosterId.t1) return true;
+    if ($("t1-paste-input") && $("t1-paste-input").value.trim()) return true;
+    if (state.t1Validation && state.t1Validation.pokemon && state.t1Validation.pokemon.length) return true;
+    if (state.previewData && state.previewData.trainer_1_evless_ots_paste) return true;
+    return false;
+  }
+
+  function updateLaunchReadiness() {
+    const btn = $("btn-launch-analysis");
+    if (!btn) return;
+    const isEs = state.lang === "es";
+    const hasReplay = Boolean((state.bo3Replays && state.bo3Replays.length) || state.rawReplayText);
+    const hasT1 = hasActiveTrainer1Team();
+    if (!hasReplay) {
+      btn.disabled = true;
+      btn.title = isEs ? "Carga al menos un replay primero." : "Load at least one replay first.";
+      return;
+    }
+    if (!hasT1) {
+      btn.disabled = true;
+      btn.title = isEs
+        ? "Selecciona tu equipo guardado (Team DB) o pega tu 66-SP de trainer_1 antes de analizar."
+        : "Select your saved Team DB roster or paste your 66-SP trainer_1 team before launching analysis.";
+      return;
+    }
+    btn.disabled = false;
+    btn.title = "";
+  }
+
+  function buildCurrentT2InferredPaste() {
+    if (!state.t2Inference || !state.t2Inference.pokemon || !state.t2Inference.pokemon.length) return "";
+    return state.t2Inference.pokemon
+      .map((m) => {
+        const sp = state.t2UserSpreads[m.base_species] || m.default_spread || {};
+        const header = m.item ? `${m.base_species} @ ${m.item}` : m.base_species;
+        const spParts = STAT_KEYS.filter((k) => Number(sp[k] || 0) > 0).map(
+          (k) => `${sp[k]} ${STAT_LABELS[k]}`
+        );
+        const lines = [header, `Ability: ${m.ability || "None"}`, "Level: 50"];
+        if (spParts.length) lines.push(`EVs: ${spParts.join(" / ")}`);
+        lines.push(`${m.nature || "Serious"} Nature`);
+        (m.moves || []).filter(Boolean).slice(0, 4).forEach((mv) => lines.push(`- ${mv}`));
+        return lines.join("\n");
+      })
+      .join("\n\n");
+  }
+
+  function buildCtsSheetPayload() {
+    if (!state.t2Inference || !state.t2Inference.pokemon || !state.t2Inference.pokemon.length) return null;
+    return state.t2Inference.pokemon.map((m) => {
+      const sp = state.t2UserSpreads[m.base_species] || m.active_spread || m.default_spread || {};
+      const cleanMoves = (m.moves || []).map((x) => String(x || "").trim()).filter(Boolean).slice(0, 4);
+      const userMoves = (m.move_details || [])
+        .filter((md) => md && md.source === "user" && md.name)
+        .map((md) => md.name);
+      return {
+        species: m.base_species,
+        base_species: m.base_species,
+        item: String(m.item || "").trim(),
+        ability: String(m.ability || "").trim(),
+        nature: String(m.nature || "Serious").trim(),
+        moves: cleanMoves,
+        spread: Object.assign({}, sp),
+        item_user_edited: m.item_source === "user" || Boolean(m._itemUserEdited),
+        ability_user_edited: m.ability_source === "user" || Boolean(m._abilityUserEdited),
+        user_moves: userMoves,
+      };
+    });
+  }
+
+  function hideBo1PovPicker() {
+    state.pendingPovPayload = null;
+    const bar = $("bo1-pov-picker-bar");
+    if (bar) {
+      bar.style.display = "none";
+      bar.innerHTML = "";
+    }
+  }
+
+  function renderBo1PovPicker(players, payloadCtx) {
+    const bar = $("bo1-pov-picker-bar");
+    if (!bar) return;
+    const isEs = state.lang === "es";
+    state.pendingPovPayload = payloadCtx;
+    const btnsHtml = (players || [])
+      .map(
+        (pl) =>
+          `<button type="button" class="btn btn-greatball btn-xs" data-pick-pov="${escapeHtml(pl)}">${escapeHtml(pl)}</button>`
+      )
+      .join("");
+    bar.style.display = "flex";
+    bar.innerHTML = `<div class="muted-sm"><strong style="color:var(--text)">${
+      isEs ? "¿Cuál jugador eres en este replay?" : "Which player are you in this replay?"
+    }</strong> ${
+      isEs ? "Haz clic en tu nickname para guardarlo y continuar:" : "Click your nickname to save it and continue:"
+    }</div><div class="bo1-pov-picker-actions">${btnsHtml}</div>`;
+    bar.querySelectorAll("[data-pick-pov]").forEach((btn) => {
+      btn.onclick = async () => {
+        const chosen = btn.dataset.pickPov;
+        if (!chosen) return;
+        const existingNicks = (($("setup-my-nicknames") && $("setup-my-nicknames").value) || "")
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean);
+        if (!existingNicks.some((x) => x.toLowerCase() === chosen.toLowerCase())) {
+          existingNicks.push(chosen);
+        }
+        const merged = existingNicks.join(", ");
+        state.showdownNicknames = merged;
+        if ($("setup-my-nicknames")) $("setup-my-nicknames").value = merged;
+        await fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ showdown_nicknames: merged }),
+        });
+        const ctx = state.pendingPovPayload;
+        hideBo1PovPicker();
+        if (ctx && ctx.mode === "bo1_cts") {
+          await handleBo1ReplayInput(ctx.raw_input, ctx.filename, false, chosen);
+        } else if (ctx && ctx.replays) {
+          await handleBo3ReplayFiles(ctx.replays, false, chosen);
+        }
+      };
+    });
+  }
+
+  function renderBo1MatchStrip() {
+    const bo1El = $("setup-bo1-strip");
+    const bo3El = $("setup-bo3-tabs");
+    const isEs = state.lang === "es";
+    if (!bo1El) return;
+    if (state.coachMatchMode !== "bo1_cts" || !state.previewData) {
+      bo1El.style.display = "none";
+      bo1El.innerHTML = "";
+      return;
+    }
+    if (bo3El) {
+      bo3El.style.display = "none";
+      bo3El.innerHTML = "";
+    }
+    const p = state.previewData;
+    const isWin = Boolean(p.is_t1_win || (p.winner && p.trainer_1_name && p.winner.toLowerCase() === p.trainer_1_name.toLowerCase()));
+    const resCls = isWin ? "win" : p.winner ? "loss" : "unk";
+    const resTxt = isWin ? "W" : p.winner ? "L" : "—";
+    const fname = (state.bo1Replay && state.bo1Replay.filename) || p.filename || "Bo1 Replay";
+    bo1El.style.display = "flex";
+    bo1El.innerHTML = `<div class="bo1-match-strip-left">
+        <span class="match-mode-badge cts">Bo1 CTS</span>
+        <span class="bo3-res-dot ${resCls}">${resTxt}</span>
+        <strong>${escapeHtml(fname)}</strong>
+        <span class="muted-xs">${Number(p.num_turns || 0)} ${isEs ? "turnos" : "turns"}</span>
+      </div>
+      <div class="bo1-match-strip-right">
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-bo1-replace">${isEs ? "Cambiar replay" : "Replace replay"}</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-bo1-clear">${isEs ? "Limpiar partida" : "Clear match"}</button>
+      </div>`;
+    if ($("btn-bo1-replace")) {
+      $("btn-bo1-replace").onclick = () => {
+        if ($("replay-dropzone")) $("replay-dropzone").style.display = "block";
+      };
+    }
+    if ($("btn-bo1-clear")) {
+      $("btn-bo1-clear").onclick = () => clearBo1Match();
+    }
+  }
+
+  function clearBo1Match() {
+    state.bo1Replay = null;
+    state.bo3Replays = [];
+    state.bo3GamesMeta = [];
+    state.rawReplayText = "";
+    state.previewData = null;
+    state.activeGameIndex = 0;
+    state.t2Inference = null;
+    state.t2UserSpreads = {};
+    state.t2CtsDirty = false;
+    hideBo1PovPicker();
+    if (state.app) state.app.bo3_games = [];
+    if ($("replay-dropzone")) $("replay-dropzone").style.display = "block";
+    if ($("detected-match-bar")) $("detected-match-bar").style.display = "none";
+    if ($("btn-launch-analysis")) $("btn-launch-analysis").disabled = true;
+    renderBo1MatchStrip();
+    renderBo3GameTabs();
+    renderClampedSpPanel();
+    if ($("setup-status-msg")) {
+      $("setup-status-msg").textContent =
+        state.lang === "es"
+          ? "Partida Bo1 limpiada. Arrastra o selecciona un replay (.html, .log, .txt)."
+          : "Bo1 match cleared. Drop or select a replay (.html, .log, .txt).";
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1007,22 +1710,43 @@
   // -------------------------------------------------------------------------
   function renderBo3GameTabs() {
     const isEs = state.lang === "es";
-    // Source of truth: in Step 1 (setup), ALWAYS render freshly staged `state.bo3GamesMeta`
-    // so a previously analyzed 2-game match in `state.app.bo3_games` never hides a new 3-game upload!
     const setupGames = state.bo3GamesMeta || [];
     const activeGames =
       (state.app && state.app.bo3_games && state.app.bo3_games.length
         ? state.app.bo3_games
         : setupGames) || [];
 
-    // 1. Setup Queue Strip: always visible when >= 1 game is loaded, with +Agregar Juego (up to 3), × remove, & Limpiar
+    // Strict separation: Bo1 CTS NEVER renders Bo3 queue strip or "Serie completa (3/3)"!
     const setupEl = $("setup-bo3-tabs");
+    if (state.coachMatchMode === "bo1_cts") {
+      if (setupEl) {
+        setupEl.style.display = "none";
+        setupEl.innerHTML = "";
+      }
+      renderBo1MatchStrip();
+      const runContainersBo1 = [$("pipeline-bo3-tabs"), $("review-bo3-tabs")];
+      runContainersBo1.forEach((el) => {
+        if (el) {
+          el.style.display = "none";
+          el.innerHTML = "";
+        }
+      });
+      return;
+    }
+
+    if ($("setup-bo1-strip")) {
+      $("setup-bo1-strip").style.display = "none";
+      $("setup-bo1-strip").innerHTML = "";
+    }
+
+    // 1. Setup Queue Strip (strictly Bo3 OTS mode): +Agregar Juego (up to 3), × remove, & Limpiar serie
     if (setupEl) {
       if (!setupGames.length) {
         setupEl.style.display = "none";
         setupEl.innerHTML = "";
       } else {
         const canAddMore = state.bo3Replays.length < 3 && state.rawReplayText !== "__SAMPLE__";
+        const isFullSeries = setupGames.length >= 3;
         const chipsHtml = setupGames
           .map((g, idx) => {
             const isAct = idx === state.activeGameIndex;
@@ -1047,7 +1771,9 @@
           ? `<button type="button" class="btn btn-greatball btn-xs" id="btn-bo3-add-game">+ ${
               isEs ? `Agregar Juego (${setupGames.length}/3)` : `Add Game (${setupGames.length}/3)`
             }</button>`
-          : `<span class="cyber-pill cyan-pill">${isEs ? "Serie completa (3/3)" : "Full Bo3 (3/3)"}</span>`;
+          : isFullSeries
+            ? `<span class="cyber-pill cyan-pill">${isEs ? "Serie completa (3/3)" : "Full Bo3 (3/3)"}</span>`
+            : "";
         const clearBtnHtml = `<button type="button" class="btn btn-ghost btn-xs" id="btn-bo3-clear-series">${
           isEs ? "Limpiar serie" : "Clear series"
         }</button>`;
@@ -1110,6 +1836,7 @@
   }
 
   function clearBo3Series() {
+    state.bo1Replay = null;
     state.bo3Replays = [];
     state.bo3GamesMeta = [];
     state.rawReplayText = "";
@@ -1118,11 +1845,14 @@
     state.bo3TurnCache = {};
     state.t2Inference = null;
     state.t2UserSpreads = {};
+    state.t2CtsDirty = false;
+    hideBo1PovPicker();
     if (state.app) state.app.bo3_games = [];
     if ($("replay-dropzone")) $("replay-dropzone").style.display = "block";
     if ($("detected-match-bar")) $("detected-match-bar").style.display = "none";
     if ($("btn-launch-analysis")) $("btn-launch-analysis").disabled = true;
     renderBo3GameTabs();
+    renderClampedSpPanel();
     if ($("setup-status-msg")) {
       $("setup-status-msg").textContent =
         state.lang === "es"
@@ -1154,9 +1884,11 @@
       return;
     }
 
-    // Save current game's computed turn results into client Bo3 cache
+    // Save current game's computed turn results & LLM comments into client Bo3 cache
     state.bo3TurnCache[state.activeGameIndex] = {
       turnResults: state.turnResults,
+      llmCommentsByTurn: state.llmCommentsByTurn,
+      llmMeta: state.llmMeta,
       pipelineLogs: state.pipelineLogs,
       matchSummary: state.matchSummary,
       currentTurn: state.currentTurn,
@@ -1183,12 +1915,16 @@
     const cached = state.bo3TurnCache[state.activeGameIndex];
     if (cached) {
       state.turnResults = cached.turnResults || {};
+      state.llmCommentsByTurn = cached.llmCommentsByTurn || {};
+      state.llmMeta = cached.llmMeta || null;
       state.pipelineLogs = cached.pipelineLogs || [];
       state.matchSummary = cached.matchSummary || null;
       state.currentTurn = cached.currentTurn || 1;
       state.autoPausedTurns = cached.autoPausedTurns || {};
     } else {
       state.turnResults = {};
+      state.llmCommentsByTurn = {};
+      state.llmMeta = null;
       state.pipelineLogs = [];
       state.matchSummary = null;
       state.currentTurn = 1;
@@ -1240,6 +1976,219 @@
     }
   }
 
+  function formatStructuredMarkdownHtml(rawText) {
+    const raw = String(rawText || "").trim();
+    if (!raw) return "";
+    const inlineFmt = (line) =>
+      escapeHtml(line)
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>");
+    const lines = raw.split(/\r?\n/);
+    const blocks = [];
+    let listItems = [];
+    let codeLines = null;
+    let tableRows = null;
+
+    const flushList = () => {
+      if (listItems.length) {
+        blocks.push(`<ul>${listItems.map((li) => `<li>${li}</li>`).join("")}</ul>`);
+        listItems = [];
+      }
+    };
+    const flushTable = () => {
+      if (tableRows && tableRows.length) {
+        const hdr = tableRows[0];
+        const body = tableRows.slice(1).filter((row) => !row.every((c) => /^[-:\s]+$/.test(c)));
+        const ths = hdr.map((c) => `<th>${inlineFmt(c)}</th>`).join("");
+        const trs = body
+          .map((r) => `<tr>${r.map((c) => `<td>${inlineFmt(c)}</td>`).join("")}</tr>`)
+          .join("");
+        blocks.push(`<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`);
+      }
+      tableRows = null;
+    };
+
+    lines.forEach((rawLn) => {
+      const trimmed = rawLn.trim();
+      if (trimmed.startsWith("```")) {
+        flushList();
+        flushTable();
+        if (codeLines === null) {
+          codeLines = [];
+        } else {
+          blocks.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+          codeLines = null;
+        }
+        return;
+      }
+      if (codeLines !== null) {
+        codeLines.push(rawLn);
+        return;
+      }
+      if (!trimmed) {
+        flushList();
+        flushTable();
+        return;
+      }
+      if (trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.split("|").length >= 3) {
+        flushList();
+        const cells = trimmed
+          .slice(1, -1)
+          .split("|")
+          .map((c) => c.trim());
+        if (!tableRows) tableRows = [];
+        tableRows.push(cells);
+        return;
+      }
+      flushTable();
+      const mHead = trimmed.match(/^(#{2,4})\s+(.*)$/);
+      if (mHead) {
+        flushList();
+        const tag = mHead[1].length <= 3 ? "h3" : "h4";
+        blocks.push(`<${tag}>${inlineFmt(mHead[2])}</${tag}>`);
+        return;
+      }
+      const mBullet = trimmed.match(/^(?:[-*•]|\d+\.)\s+(.*)$/);
+      if (mBullet) {
+        listItems.push(inlineFmt(mBullet[1]));
+      } else {
+        flushList();
+        blocks.push(`<p>${inlineFmt(trimmed)}</p>`);
+      }
+    });
+    if (codeLines !== null && codeLines.length) {
+      blocks.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+    }
+    flushList();
+    flushTable();
+    return `<div class="md-formatted">${blocks.join("")}</div>`;
+  }
+
+  function getSpeciesLearnsetDatalistId(speciesName) {
+    const cat = state.catalogOptions;
+    if (!cat || !cat.learnsets || !speciesName) return "dl-cts-moves";
+    const spKey = String(speciesName || "").split("-Mega")[0].toLowerCase().replace(/[^a-z0-9]/g, "");
+    const legal = cat.learnsets[spKey];
+    if (!legal || !legal.length) return "dl-cts-moves";
+    const dlId = `dl-cts-mv-${spKey}`;
+    if (!document.getElementById(dlId)) {
+      const host = $("cts-species-datalists-host");
+      if (host) {
+        const dl = document.createElement("datalist");
+        dl.id = dlId;
+        dl.innerHTML = legal.map((mv) => `<option value="${escapeHtml(mv)}"></option>`).join("");
+        host.appendChild(dl);
+      }
+    }
+    return dlId;
+  }
+
+  async function ensureCatalogOptionsLoaded(forceReload) {
+    if (state.catalogOptions && state.catalogOptions.regulation === state.activeRegulation && !forceReload) {
+      return state.catalogOptions;
+    }
+    try {
+      const res = await fetch("/api/catalog/options");
+      const d = await res.json();
+      if (d && d.ok) {
+        state.catalogOptions = d;
+        if ($("cts-species-datalists-host")) $("cts-species-datalists-host").innerHTML = "";
+        if ($("dl-cts-species")) {
+          // Base Champions species only (exclude Mega battle forms from manual CTS bench add)
+          $("dl-cts-species").innerHTML = (d.species || [])
+            .filter((s) => !s.is_mega_forme)
+            .map((s) => `<option value="${escapeHtml(s.name)}"></option>`)
+            .join("");
+        }
+        if ($("dl-cts-items")) {
+          $("dl-cts-items").innerHTML = (d.items || [])
+            .map((it) => `<option value="${escapeHtml(it.name)}"></option>`)
+            .join("");
+        }
+        if ($("dl-cts-abilities")) {
+          $("dl-cts-abilities").innerHTML = (d.abilities || [])
+            .map((ab) => `<option value="${escapeHtml(ab)}"></option>`)
+            .join("");
+        }
+        if ($("dl-cts-moves")) {
+          $("dl-cts-moves").innerHTML = (d.moves || [])
+            .map((mv) => `<option value="${escapeHtml(mv.name)}"></option>`)
+            .join("");
+        }
+        return d;
+      }
+    } catch (_err) {
+      // Ignore offline fetch failure
+    }
+    return null;
+  }
+
+  function setCoachMatchMode(mode, preserveLoaded) {
+    const norm = mode === "bo3_ots" ? "bo3_ots" : "bo1_cts";
+    state.coachMatchMode = norm;
+    const isBo1 = norm === "bo1_cts";
+    const isEs = state.lang === "es";
+    if (!preserveLoaded) {
+      state.t2CtsVisualEdit = isBo1;
+    }
+    if ($("btn-setup-mode-bo1")) {
+      $("btn-setup-mode-bo1").classList.toggle("active", isBo1);
+      $("btn-setup-mode-bo1").setAttribute("aria-selected", isBo1 ? "true" : "false");
+    }
+    if ($("btn-setup-mode-bo3")) {
+      $("btn-setup-mode-bo3").classList.toggle("active", !isBo1);
+      $("btn-setup-mode-bo3").setAttribute("aria-selected", !isBo1 ? "true" : "false");
+    }
+    if ($("replay-file-input")) {
+      $("replay-file-input").multiple = !isBo1;
+    }
+    if ($("t2-flow-mode-chip")) {
+      $("t2-flow-mode-chip").textContent = isBo1 ? "Bo1 CTS" : "Bo3 OTS";
+    }
+    if ($("lbl-bo3-subtag")) {
+      $("lbl-bo3-subtag").textContent = isBo1 ? "REPLAY COACH · BO1 CTS" : "REPLAY COACH · BO3 OTS";
+    }
+    if ($("lbl-dropzone-title")) {
+      $("lbl-dropzone-title").textContent = isBo1
+        ? (isEs ? "Arrastra tu Replay Bo1 (.html, .log, .txt)" : "Drop Bo1 Replay (.html, .log, .txt)")
+        : (isEs ? "Arrastra 1–3 Replays Bo3 (.html, .log, .txt)" : "Drop 1–3 Bo3 Replays (.html, .log, .txt)");
+    }
+    if ($("lbl-dropzone-sub")) {
+      $("lbl-dropzone-sub").textContent = isBo1
+        ? (isEs
+            ? "Infiere los sets del rival para editarlos antes de auditar."
+            : "Infers rival sets for quick editing before auditing.")
+        : (isEs
+            ? "Combina G1–G3 sobre la hoja abierta para acotar 66-SP."
+            : "Pools G1–G3 proofs against the rival open team sheet.");
+    }
+    if ($("lbl-pick-file")) {
+      $("lbl-pick-file").textContent = isBo1
+        ? (isEs ? "Seleccionar replay Bo1" : "Select Bo1 replay")
+        : (isEs ? "Seleccionar replay(s) Bo3" : "Select Bo3 replay(s)");
+    }
+    const searchRow = $("t2-ots-search-row");
+    const savedBox = $("t2-saved-teams");
+    if (searchRow && savedBox) {
+      const hideSavedRivals = isBo1 && Boolean(state.t2Inference);
+      searchRow.style.display = hideSavedRivals ? "none" : "flex";
+      savedBox.style.display = hideSavedRivals ? "none" : "block";
+    }
+    if (isBo1) {
+      ensureCatalogOptionsLoaded(false);
+    }
+    renderBo3GameTabs();
+    if (state.t2Inference) {
+      renderClampedSpPanel();
+    } else if ($("t2-sp-status") && !state.t2Validation) {
+      $("t2-sp-status").className = "sp-status";
+      $("t2-sp-status").textContent = isBo1
+        ? (isEs ? "Esperando replay Bo1" : "Awaiting Bo1 replay")
+        : (isEs ? "Sin OTS" : "No OTS");
+    }
+  }
+
   function renderClampedSpPanel() {
     const panel = $("t2-clamped-sp-panel");
     const grid = $("t2-ots-mon-grid");
@@ -1250,19 +2199,100 @@
     if (!inf || !inf.pokemon || !inf.pokemon.length) {
       panel.style.display = "none";
       if (grid) grid.style.display = "flex";
+      if ($("t2-ots-search-row")) $("t2-ots-search-row").style.display = "flex";
+      if ($("t2-saved-teams")) $("t2-saved-teams").style.display = "block";
       return;
     }
 
     const isEs = state.lang === "es";
+    const isCs = Boolean(inf.closed_sheet_inferred || state.coachMatchMode === "bo1_cts");
+    const showVisualEditor = Boolean(state.t2CtsVisualEdit);
+    state.t2ExpandedSliders = state.t2ExpandedSliders || {};
     panel.style.display = "block";
     if (grid) grid.style.display = "none";
+    if ($("t2-ots-search-row")) $("t2-ots-search-row").style.display = isCs ? "none" : "flex";
+    if ($("t2-saved-teams")) $("t2-saved-teams").style.display = isCs ? "none" : "block";
 
-    const gLbl = inf.games_pooled > 1 ? `Bo3 (${inf.games_pooled}G)` : "Bo1 (1G)";
+    const gLbl = inf.games_pooled > 1 ? `Bo3 (${inf.games_pooled}G)` : "Bo1";
     if ($("t2-solver-meta-badge")) {
-      $("t2-solver-meta-badge").textContent = `${gLbl} · OTS 66-SP`;
+      $("t2-solver-meta-badge").textContent = isCs
+        ? (isEs ? `${gLbl} · CTS Rival` : `${gLbl} · Opponent CTS`)
+        : `${gLbl} · OTS 66-SP`;
+      $("t2-solver-meta-badge").classList.toggle("closed-sheet", isCs);
     }
     if ($("t2-solver-meta-sub")) {
       $("t2-solver-meta-sub").textContent = `${inf.total_smogon_calcs} calcs · ${inf.elapsed_ms}ms`;
+    }
+    if ($("t2-clamped-sp-hint")) {
+      $("t2-clamped-sp-hint").textContent = isCs
+        ? (isEs
+            ? "OBS = visto en replay · META = estimado por DuckDB. Edita objeto, habilidad, naturaleza o movimientos directamente en cada tarjeta."
+            : "OBS = observed in replay · META = DuckDB prior. Edit item, ability, nature, or moves directly on any card below.")
+        : (isEs
+            ? "Los rangos fijos (LOCK) y acotados provienen de daño/velocidad observados en la serie. Ajusta los SP libres."
+            : "Locked (LOCK) and bounded intervals come from observed damage & speed proofs across the series. Adjust open SP freely.");
+    }
+    if ($("btn-t2-reclamp-cts")) {
+      $("btn-t2-reclamp-cts").style.display = state.t2CtsDirty ? "inline-flex" : "none";
+      $("btn-t2-reclamp-cts").textContent = isEs ? "Recalcular Límites SP" : "Re-clamp SP";
+    }
+    if ($("btn-t2-cts-visual-toggle")) {
+      $("btn-t2-cts-visual-toggle").classList.toggle("active", showVisualEditor);
+      $("btn-t2-cts-visual-toggle").textContent = showVisualEditor
+        ? (isEs ? "Cerrar Editor" : "Close Editor")
+        : (isEs ? "Personalizar Sets" : "Customize Sets");
+    }
+    if ($("btn-t2-toggle-sliders")) {
+      $("btn-t2-toggle-sliders").textContent = state.t2AllSlidersExpanded
+        ? (isEs ? "Ocultar SP" : "Hide SP")
+        : (isEs ? "Sliders SP" : "SP Sliders");
+    }
+    if ($("btn-t2-edit-inferred")) {
+      $("btn-t2-edit-inferred").textContent = isEs ? "Texto Paste" : "Raw Paste";
+    }
+    if ($("t2-cts-add-row")) {
+      $("t2-cts-add-row").style.display = (isCs || showVisualEditor) && inf.pokemon.length < 6 ? "flex" : "none";
+      if ($("t2-cts-add-species")) {
+        $("t2-cts-add-species").placeholder = isEs
+          ? "Añadir Pokémon de banca no revelado (ej. Incineroar)..."
+          : "Add unrevealed bench Pokémon (e.g. Incineroar)...";
+      }
+      if ($("btn-t2-cts-add-mon")) {
+        $("btn-t2-cts-add-mon").textContent = isEs ? "+ Añadir" : "+ Add";
+      }
+    }
+
+    const catNatures = (state.catalogOptions && state.catalogOptions.natures) || [
+      { name: "Adamant", label: "Adamant (+Atk -SpA)" },
+      { name: "Jolly", label: "Jolly (+Spe -SpA)" },
+      { name: "Modest", label: "Modest (+SpA -Atk)" },
+      { name: "Timid", label: "Timid (+Spe -Atk)" },
+      { name: "Bold", label: "Bold (+Def -Atk)" },
+      { name: "Impish", label: "Impish (+Def -SpA)" },
+      { name: "Calm", label: "Calm (+SpD -Atk)" },
+      { name: "Careful", label: "Careful (+SpD -SpA)" },
+      { name: "Brave", label: "Brave (+Atk -Spe)" },
+      { name: "Quiet", label: "Quiet (+SpA -Spe)" },
+      { name: "Relaxed", label: "Relaxed (+Def -Spe)" },
+      { name: "Sassy", label: "Sassy (+SpD -Spe)" },
+      { name: "Hardy", label: "Hardy (Neutral)" },
+      { name: "Serious", label: "Serious (Neutral)" },
+    ];
+    const moveTypeMap = {};
+    if (state.catalogOptions && state.catalogOptions.moves) {
+      state.catalogOptions.moves.forEach((mv) => { moveTypeMap[mv.name.toLowerCase()] = mv.type; });
+    }
+
+    list.classList.toggle("cs-compact-grid", !state.t2AllSlidersExpanded && !showVisualEditor);
+    list.classList.toggle("cts-editor-active", showVisualEditor);
+
+    const speciesAbilityMap = {};
+    if (state.catalogOptions && state.catalogOptions.species) {
+      state.catalogOptions.species.forEach((s) => {
+        if (s && s.name && Array.isArray(s.abilities) && s.abilities.length) {
+          speciesAbilityMap[s.name.toLowerCase()] = s.abilities;
+        }
+      });
     }
 
     list.innerHTML = inf.pokemon
@@ -1272,7 +2302,92 @@
         const totSp = STAT_KEYS.reduce((a, k) => a + Number(spObj[k] || 0), 0);
         const remSp = 66 - totSp;
         const budCls = remSp === 0 ? "ok" : "warn";
-        const budTxt = remSp === 0 ? "66 / 66 SP" : isEs ? `${totSp}/66 (Faltan ${remSp})` : `${totSp}/66 (${remSp} left)`;
+        const budTxt = remSp === 0 ? "66 SP" : `${totSp}/66`;
+        const clues = m.revealed_clues || {};
+        const isExpanded = Boolean(state.t2AllSlidersExpanded || state.t2ExpandedSliders[m.base_species]);
+        const lockedCount = STAT_KEYS.filter((sk) => m.bounds && m.bounds[sk] && m.bounds[sk].locked).length;
+
+        const moveDetails = (m.move_details && m.move_details.length)
+          ? m.move_details
+          : (m.moves || []).map((mv) => ({
+              name: mv,
+              type: moveTypeMap[String(mv || "").toLowerCase()] || "Normal",
+              source: isCs ? "meta" : "ots",
+              revealed: !isCs,
+            }));
+
+        const srcPill = (src) => {
+          if (!isCs) return "";
+          const normS = src === "obs" ? "obs" : src === "user" ? "user" : "meta";
+          const lbl = normS === "obs" ? "OBS" : normS === "user" ? "USER" : "META";
+          return `<span class="cts-src-tag ${normS}">${lbl}</span>`;
+        };
+
+        const movesGridHtml = `<div class="cs-move-grid">${moveDetails
+          .slice(0, 4)
+          .map((mv) => {
+            const pal = MOVE_TYPE_COLORS[mv.type] || MOVE_TYPE_COLORS.Normal;
+            const mvSrc = mv.source || (mv.revealed ? "obs" : "meta");
+            const revCls = isCs ? (mvSrc === "obs" || mvSrc === "user" ? "cs-move-rev" : "cs-move-prior") : "";
+            return `<span class="gfx-move-pill ${revCls}" style="background:${pal[1]};border-color:${pal[2]}">${srcPill(mvSrc)}${escapeHtml(mv.name)}</span>`;
+          })
+          .join("")}</div>`;
+
+        const itemSrc = m.item_source || (clues.item_revealed ? "obs" : m._itemUserEdited ? "user" : "meta");
+        const abSrc = m.ability_source || (clues.ability_revealed ? "obs" : m._abilityUserEdited ? "user" : "meta");
+        const itemSrcTag = srcPill(itemSrc);
+        const abSrcTag = srcPill(abSrc);
+
+        const curMoves4 = [0, 1, 2, 3].map((i) => {
+          if (Array.isArray(m._editMoves4)) return m._editMoves4[i] || "";
+          return (m.moves && m.moves[i]) || (moveDetails[i] && moveDetails[i].name) || "";
+        });
+        const natOptsHtml = catNatures
+          .map((nt) => `<option value="${escapeHtml(nt.name)}" ${(m.nature || "Serious") === nt.name ? "selected" : ""}>${escapeHtml(nt.label)}</option>`)
+          .join("");
+        const legalAbs = speciesAbilityMap[String(m.base_species || "").toLowerCase()] || [];
+        const abFieldHtml = legalAbs.length
+          ? `<select class="cts-inline-select" data-cts-field="ability" data-mon-idx="${mIdx}">${[
+              ...new Set([m.ability, ...legalAbs].filter(Boolean)),
+            ]
+              .map((ab) => `<option value="${escapeHtml(ab)}" ${ab === m.ability ? "selected" : ""}>${escapeHtml(ab)}</option>`)
+              .join("")}</select>`
+          : `<input type="text" list="dl-cts-abilities" class="cts-inline-input" data-cts-field="ability" data-mon-idx="${mIdx}" value="${escapeHtml(m.ability || "")}" placeholder="${isEs ? "Habilidad..." : "Ability..."}" />`;
+        const moveDlId = getSpeciesLearnsetDatalistId(m.base_species);
+
+        const inlineEditorHtml = showVisualEditor
+          ? `<div class="cts-inline-editor" data-cts-editor="${mIdx}">
+              <div class="cts-edit-row-3">
+                <label class="cts-field">
+                  <span class="cts-field-lbl">${isEs ? "Objeto" : "Item"}</span>
+                  <input type="text" list="dl-cts-items" class="cts-inline-input" data-cts-field="item" data-mon-idx="${mIdx}" value="${escapeHtml(m.item || "")}" placeholder="${isEs ? "Objeto..." : "Item..."}" />
+                </label>
+                <label class="cts-field">
+                  <span class="cts-field-lbl">${isEs ? "Habilidad" : "Ability"}</span>
+                  ${abFieldHtml}
+                </label>
+                <label class="cts-field">
+                  <span class="cts-field-lbl">${isEs ? "Naturaleza" : "Nature"}</span>
+                  <select class="cts-inline-select" data-cts-field="nature" data-mon-idx="${mIdx}">${natOptsHtml}</select>
+                </label>
+              </div>
+              <div class="cts-field">
+                <span class="cts-field-lbl">${isEs ? "4 Movimientos (Learnset DuckDB)" : "4 Moves (DuckDB Learnset)"}</span>
+                <div class="cts-moves-edit-grid">
+                  ${curMoves4
+                    .map(
+                      (mvVal, mvSlot) =>
+                        `<input type="text" list="${escapeHtml(moveDlId)}" class="cts-inline-input" data-cts-move-slot="${mvSlot}" data-mon-idx="${mIdx}" value="${escapeHtml(mvVal)}" placeholder="${isEs ? `Mov. ${mvSlot + 1}` : `Move ${mvSlot + 1}`}" />`
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </div>`
+          : "";
+
+        const spSummaryTxt = STAT_KEYS.filter((sk) => Number(spObj[sk] || 0) > 0)
+          .map((sk) => `${spObj[sk]} ${STAT_LABELS[sk]}`)
+          .join(" / ");
 
         const rowsHtml = STAT_KEYS.map((sk) => {
           const b = (m.bounds && m.bounds[sk]) || { min_sp: 0, max_sp: 32, locked: false, status: "unobserved", evidence: [] };
@@ -1283,13 +2398,13 @@
           const natMark = natDelta > 0 ? "+" : natDelta < 0 ? "-" : "";
 
           let pillTxt = "";
-          if (b.locked) pillTxt = `🔒 ${b.min_sp}`;
+          if (b.locked) pillTxt = `LOCK ${b.min_sp}`;
           else if (b.status === "bounded") pillTxt = `${b.min_sp}..${b.max_sp}`;
           else pillTxt = isEs ? "Libre" : "Open";
 
           const evTooltip = (b.evidence && b.evidence.length)
             ? b.evidence.join("\n")
-            : (isEs ? "Sin restricción directa en el replay — ajusta libremente dentro del presupuesto de 66 SP." : "No direct replay constraint — adjust freely within the 66-SP budget.");
+            : (isEs ? "Sin restricción directa en el replay." : "No direct replay constraint.");
 
           const leftPct = (b.min_sp / 32.0) * 100.0;
           const widthPct = b.locked ? 4.0 : Math.max(3.0, ((b.max_sp - b.min_sp) / 32.0) * 100.0);
@@ -1312,26 +2427,126 @@
           </div>`;
         }).join("");
 
-        return `<div class="sp-mon-card" data-sp-card="${mIdx}">
+        return `<div class="sp-mon-card ${isExpanded ? "sp-expanded" : "sp-collapsed"}" data-sp-card="${mIdx}">
           <div class="sp-mon-head">
             <div class="sp-mon-head-left">
               ${spritePairHtml(m.sprite_url, m.item_sprite_url, m.base_species, m.item)}
               <div class="ots-row-info">
-                <div class="ots-row-name">${escapeHtml(m.base_species)} <span class="muted-xs">· ${escapeHtml(m.nature || "")}</span></div>
-                <div class="ots-row-sub">${escapeHtml(m.item || "No Item")} · ${escapeHtml(m.ability || "")} · ${escapeHtml((m.moves || []).join(", "))}</div>
+                <div class="ots-row-name">
+                  ${escapeHtml(m.base_species)}
+                  <span class="cs-nature-chip">${escapeHtml(m.nature || "")}</span>
+                  ${isCs && clues.brought ? `<span class="cs-brought-chip">${isEs ? "En juego" : "Brought"}</span>` : ""}
+                </div>
+                <div class="cs-meta-pills">
+                  <span class="cs-meta-chip ${isCs && !clues.item_revealed ? "prior" : "rev"}">${itemSrcTag}${escapeHtml(m.item || (isEs ? "Sin objeto" : "No Item"))}</span>
+                  <span class="cs-meta-chip ${isCs && !clues.ability_revealed ? "prior" : "rev"}">${abSrcTag}${escapeHtml(m.ability || "")}</span>
+                </div>
               </div>
             </div>
             <div class="sp-mon-head-right">
-              <span class="sp-budget-pill ${budCls}" id="sp-budget-${mIdx}">${budTxt}</span>
-              <button type="button" class="btn btn-ghost btn-xs" data-reset-mon="${escapeHtml(m.base_species)}" title="${isEs ? "Restaurar spread sugerido dentro de los límites" : "Reset to suggested default spread within clamps"}">↺</button>
+              <span class="sp-budget-pill ${budCls}" id="sp-budget-${mIdx}" title="${escapeHtml(spSummaryTxt)}">${budTxt}</span>
+              <button type="button" class="btn btn-ghost btn-xs cs-slider-toggle ${isExpanded ? "active" : ""}" data-toggle-sp="${escapeHtml(m.base_species)}" title="${isEs ? "Sliders 66-SP" : "66-SP Sliders"}">SP${lockedCount ? ` · ${lockedCount}` : ""}</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-reset-mon="${escapeHtml(m.base_species)}" title="${isEs ? "Restaurar SP sugerido" : "Reset SP"}">Reset</button>
+              ${m._manualAdded ? `<button type="button" class="btn btn-danger btn-xs" data-remove-cts-mon="${mIdx}" title="Remove">&times;</button>` : ""}
             </div>
           </div>
-          <div class="sp-rows">${rowsHtml}</div>
+          ${movesGridHtml}
+          ${inlineEditorHtml}
+          <div class="sp-rows" style="${isExpanded ? "" : "display:none"}">${rowsHtml}</div>
         </div>`;
       })
       .join("");
 
-    // Wire strict clamped slider input listeners (zero full DOM rebuild during drag)
+    // Wire inline CTS field edits (Item, Ability, Nature, 4 Moves) preserving true OBS / USER / META provenance
+    list.querySelectorAll("[data-cts-field]").forEach((el) => {
+      el.addEventListener("change", () => {
+        const mIdx = parseInt(el.dataset.monIdx, 10);
+        const field = el.dataset.ctsField;
+        const mon = state.t2Inference && state.t2Inference.pokemon[mIdx];
+        if (!mon) return;
+        const val = el.value.trim();
+        mon[field] = val;
+        if (field === "item") {
+          if (state.catalogOptions && state.catalogOptions.items) {
+            const foundIt = state.catalogOptions.items.find((x) => x.name.toLowerCase() === val.toLowerCase());
+            mon.item_sprite_url = foundIt ? foundIt.item_sprite_url : null;
+          }
+          if (!(mon.revealed_clues && mon.revealed_clues.item_revealed)) {
+            mon.item_source = "user";
+            mon._itemUserEdited = true;
+          }
+        }
+        if (field === "ability") {
+          if (!(mon.revealed_clues && mon.revealed_clues.ability_revealed)) {
+            mon.ability_source = "user";
+            mon._abilityUserEdited = true;
+          }
+        }
+        state.t2CtsDirty = true;
+        renderClampedSpPanel();
+      });
+    });
+
+    list.querySelectorAll("[data-cts-move-slot]").forEach((el) => {
+      el.addEventListener("change", () => {
+        const mIdx = parseInt(el.dataset.monIdx, 10);
+        const slot = parseInt(el.dataset.ctsMoveSlot, 10);
+        const mon = state.t2Inference && state.t2Inference.pokemon[mIdx];
+        if (!mon) return;
+        const prev4 = [0, 1, 2, 3].map((i) =>
+          Array.isArray(mon._editMoves4) ? mon._editMoves4[i] || "" : (mon.moves && mon.moves[i]) || ""
+        );
+        const prevMetaByName = {};
+        (mon.move_details || []).forEach((md) => {
+          if (md && md.name) prevMetaByName[md.name.toLowerCase()] = md.source || (md.revealed ? "obs" : "meta");
+        });
+        const newVal = el.value.trim();
+        prev4[slot] = newVal;
+        mon._editMoves4 = prev4;
+        const cleanMoves = prev4.filter((x) => x && x.trim());
+        mon.moves = cleanMoves;
+        const obsMovesSet = new Set(
+          ((mon.revealed_clues && mon.revealed_clues.revealed_moves) || []).map((x) => String(x).toLowerCase())
+        );
+        mon.move_details = cleanMoves.map((mvName) => {
+          const low = mvName.toLowerCase();
+          let src = prevMetaByName[low] || "meta";
+          if (obsMovesSet.has(low)) src = "obs";
+          else if (mvName === newVal && newVal) src = "user";
+          return {
+            name: mvName,
+            type: moveTypeMap[low] || "Normal",
+            source: src,
+            revealed: src === "obs",
+          };
+        });
+        state.t2CtsDirty = true;
+        renderClampedSpPanel();
+      });
+    });
+
+    list.querySelectorAll("[data-remove-cts-mon]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.dataset.removeCtsMon, 10);
+        if (!state.t2Inference || !state.t2Inference.pokemon[idx]) return;
+        const removed = state.t2Inference.pokemon.splice(idx, 1)[0];
+        if (removed) delete state.t2UserSpreads[removed.base_species];
+        state.t2CtsDirty = true;
+        renderClampedSpPanel();
+      });
+    });
+
+    // Wire per-card slider accordion toggle
+    list.querySelectorAll("[data-toggle-sp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const spName = btn.dataset.toggleSp;
+        state.t2ExpandedSliders[spName] = !state.t2ExpandedSliders[spName];
+        if (!state.t2ExpandedSliders[spName]) state.t2AllSlidersExpanded = false;
+        renderClampedSpPanel();
+      });
+    });
+
+    // Wire strict clamped slider input listeners
     list.querySelectorAll(".sp-range").forEach((inp) => {
       inp.addEventListener("input", () => {
         const mIdx = parseInt(inp.dataset.monIdx, 10);
@@ -1343,37 +2558,8 @@
         const curObj = state.t2UserSpreads[spName];
         if (!mon || !curObj) return;
 
-        let rawV = parseInt(inp.value, 10);
-        // 1. Strictly enforce deterministic inferred bounds [minSp, maxSp]
-        let clamped = Math.max(minSp, Math.min(maxSp, rawV));
-        // 2. Strictly enforce 66-SP total budget ceiling
-        const otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
-        const budgetCap = Math.max(minSp, Math.min(maxSp, 66 - otherSum));
-        clamped = Math.min(clamped, budgetCap);
-
-        if (clamped !== rawV) {
-          inp.value = String(clamped);
-        }
-        curObj[sk] = clamped;
-
-        const l50 = calcChampionsL50Stat(sk, (mon.base_stats || {})[sk], clamped, mon.nature);
-        const valCell = $(`sp-val-${mIdx}-${sk}`);
-        const l50Cell = $(`sp-l50-${mIdx}-${sk}`);
-        if (valCell) valCell.textContent = `${clamped} SP`;
-        if (l50Cell) l50Cell.textContent = `(${l50})`;
-
-        const totSp = STAT_KEYS.reduce((a, k) => a + Number(curObj[k] || 0), 0);
-        const remSp = 66 - totSp;
-        const bPill = $(`sp-budget-${mIdx}`);
-        if (bPill) {
-          bPill.className = `sp-budget-pill ${remSp === 0 ? "ok" : "warn"}`;
-          bPill.textContent =
-            remSp === 0
-              ? "66 / 66 SP"
-              : state.lang === "es"
-                ? `${totSp}/66 (Faltan ${remSp})`
-                : `${totSp}/66 (${remSp} left)`;
-        }
+        const rawV = parseInt(inp.value, 10);
+        applyClamped66SpSliderMove(list, ".sp-range", "sp", mIdx, mon, curObj, sk, rawV, minSp, maxSp);
         updateClampedStatusBadge();
       });
     });
@@ -1392,7 +2578,156 @@
     updateClampedStatusBadge();
   }
 
+  function applyClamped66SpSliderMove(listEl, sliderSelector, idPrefix, mIdx, mon, curObj, sk, rawV, minSp, maxSp) {
+    let desired = Math.max(minSp, Math.min(maxSp, Number.isFinite(rawV) ? rawV : 0));
+    const boundsMap = mon.bounds || {};
+    let otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
+    let excess = otherSum + desired - UI_CONFIG.SP_TOTAL_BUDGET;
+
+    // When increasing a stat past the 66-SP ceiling, smoothly borrow excess SP from other unlocked stats above their min_sp
+    if (excess > 0) {
+      const donorKeys = STAT_KEYS.filter((k) => {
+        if (k === sk) return false;
+        const b = boundsMap[k] || { min_sp: 0, locked: false };
+        return !b.locked && Number(curObj[k] || 0) > Number(b.min_sp || 0);
+      }).sort((ka, kb) => {
+        const ba = boundsMap[ka] || { min_sp: 0 };
+        const bb = boundsMap[kb] || { min_sp: 0 };
+        const slackA = Number(curObj[ka] || 0) - Number(ba.min_sp || 0);
+        const slackB = Number(curObj[kb] || 0) - Number(bb.min_sp || 0);
+        return slackB - slackA;
+      });
+      for (let i = 0; i < donorKeys.length && excess > 0; i += 1) {
+        const dk = donorKeys[i];
+        const db = boundsMap[dk] || { min_sp: 0 };
+        const curD = Number(curObj[dk] || 0);
+        const minD = Number(db.min_sp || 0);
+        const take = Math.min(excess, Math.max(0, curD - minD));
+        if (take > 0) {
+          curObj[dk] = curD - take;
+          excess -= take;
+        }
+      }
+      otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
+    }
+
+    const budgetCap = Math.max(minSp, Math.min(maxSp, UI_CONFIG.SP_TOTAL_BUDGET - otherSum));
+    const clamped = Math.min(desired, budgetCap);
+    curObj[sk] = clamped;
+
+    // Sync all 6 stat sliders & Lv.50 readouts for this Pokémon card in place (zero DOM rebuild)
+    STAT_KEYS.forEach((k) => {
+      const v = Number(curObj[k] || 0);
+      const sliderEl = listEl.querySelector(`${sliderSelector}[data-mon-idx="${mIdx}"][data-stat="${k}"]`);
+      if (sliderEl && parseInt(sliderEl.value, 10) !== v) {
+        sliderEl.value = String(v);
+      }
+      const l50 = calcChampionsL50Stat(k, (mon.base_stats || {})[k], v, mon.nature);
+      const valCell = $(`${idPrefix}-val-${mIdx}-${k}`);
+      const l50Cell = $(`${idPrefix}-l50-${mIdx}-${k}`);
+      if (valCell) valCell.textContent = `${v} SP`;
+      if (l50Cell) l50Cell.textContent = `(${l50})`;
+    });
+
+    const totSp = STAT_KEYS.reduce((a, k) => a + Number(curObj[k] || 0), 0);
+    const remSp = UI_CONFIG.SP_TOTAL_BUDGET - totSp;
+    const bPill = $(`${idPrefix}-budget-${mIdx}`);
+    if (bPill) {
+      bPill.className = `sp-budget-pill ${remSp === 0 ? "ok" : "warn"}`;
+      if (idPrefix === "ll-sp") {
+        bPill.textContent =
+          remSp === 0 ? `${UI_CONFIG.SP_TOTAL_BUDGET} / ${UI_CONFIG.SP_TOTAL_BUDGET} SP` : `${totSp}/${UI_CONFIG.SP_TOTAL_BUDGET}`;
+      } else {
+        bPill.textContent =
+          remSp === 0
+            ? `${UI_CONFIG.SP_TOTAL_BUDGET} / ${UI_CONFIG.SP_TOTAL_BUDGET} SP`
+            : state.lang === "es"
+              ? `${totSp}/${UI_CONFIG.SP_TOTAL_BUDGET} (Faltan ${remSp})`
+              : `${totSp}/${UI_CONFIG.SP_TOTAL_BUDGET} (${remSp} left)`;
+      }
+    }
+  }
+
+  async function runBo1OpponentCtsInfer(ctsSheetOverride, t2PasteOverride) {
+    const isEs = state.lang === "es";
+    const hasReplay = Boolean((state.bo1Replay && state.bo1Replay.raw_input) || state.rawReplayText);
+    if (!hasReplay) {
+      $("setup-status-msg").textContent = isEs
+        ? "Primero carga tu replay Bo1 para construir la hoja CTS del rival."
+        : "Load your Bo1 replay first before building the opponent CTS sheet.";
+      return false;
+    }
+
+    const btn = $("btn-t2-reclamp-cts");
+    const prevTxt = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = isEs ? "Calculando..." : "Solving...";
+    }
+    try {
+      const pov = $("setup-pov-select") ? $("setup-pov-select").value || null : null;
+      const t1Paste = $("t1-paste-input") ? $("t1-paste-input").value || "" : "";
+      const rawNicks = ($("setup-my-nicknames") && $("setup-my-nicknames").value.trim()) || "";
+      const isSample = state.rawReplayText === "__SAMPLE__" && !(state.bo1Replay && state.bo1Replay.raw_input);
+      const res = await fetch("/api/bo1/cts-infer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raw_input: isSample ? "" : (state.bo1Replay && state.bo1Replay.raw_input) || state.rawReplayText,
+          filename: (state.bo1Replay && state.bo1Replay.filename) || "Bo1 Replay",
+          use_sample: isSample,
+          pov_trainer: pov,
+          my_nicknames: isSample ? "treces_gc" : rawNicks,
+          t1_roster_id: state.selectedRosterId.t1 || null,
+          t1_paste_text: t1Paste || null,
+          cts_sheet: ctsSheetOverride !== undefined ? ctsSheetOverride : null,
+          t2_cts_paste_text: t2PasteOverride !== undefined ? t2PasteOverride : null,
+        }),
+      });
+      const d = await res.json();
+      if (!d.ok) {
+        $("setup-status-msg").textContent = `Error: ${d.error || "Bo1 CTS solver failed"}`;
+        return false;
+      }
+
+      state.selectedRosterId.t2 = null;
+      state.t2Inference = d;
+      state.t2CtsDirty = false;
+      state.t2UserSpreads = {};
+      (d.pokemon || []).forEach((m) => {
+        state.t2UserSpreads[m.base_species] = Object.assign({}, m.active_spread || m.default_spread);
+      });
+      state.t2Validation = d.validation || null;
+      await ensureCatalogOptionsLoaded(false);
+      state.t2CtsVisualEdit = true;
+      $("t2-paste-drawer").style.display = "none";
+      renderSavedTeamsList("t2");
+      renderClampedSpPanel();
+      updateLaunchReadiness();
+
+      $("setup-status-msg").textContent = d.t1_missing
+        ? (isEs
+            ? `Bo1 CTS inferido para ${d.trainer_2_name}. Selecciona tu equipo 66-SP (trainer_1) para habilitar la auditoría.`
+            : `Bo1 CTS inferred for ${d.trainer_2_name}. Select your 66-SP team (trainer_1) to enable match audit.`)
+        : (isEs
+            ? `Bo1 CTS listo para ${d.trainer_2_name} (${d.total_smogon_calcs} calcs en ${d.elapsed_ms}ms). Ajusta su hoja abajo y pulsa "Ejecutar Auditoría".`
+            : `Bo1 CTS ready for ${d.trainer_2_name} (${d.total_smogon_calcs} calcs in ${d.elapsed_ms}ms). Fine-tune the opponent sheet below and click "Run Match Audit".`);
+      return true;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevTxt || (isEs ? "Recalcular Límites SP" : "Re-clamp SP");
+      }
+    }
+  }
+
   async function runBo3OpponentInference(t2OtsPasteOverride) {
+    if (state.coachMatchMode === "bo1_cts" && state.bo3Replays.length <= 1) {
+      return runBo1OpponentCtsInfer(
+        t2OtsPasteOverride ? null : buildCtsSheetPayload(),
+        t2OtsPasteOverride || null
+      );
+    }
     const isEs = state.lang === "es";
     if (!state.bo3Replays.length && !state.rawReplayText) {
       $("setup-status-msg").textContent = isEs
@@ -1415,6 +2750,7 @@
           ? t2OtsPasteOverride
           : ($("t2-paste-input") ? $("t2-paste-input").value || "" : "");
 
+      const rawNicks = ($("setup-my-nicknames") && $("setup-my-nicknames").value.trim()) || "";
       const res = await fetch("/api/bo3/infer-sp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1422,6 +2758,7 @@
           replays: state.bo3Replays.length ? state.bo3Replays : null,
           use_sample: state.rawReplayText === "__SAMPLE__" && !state.bo3Replays.length,
           pov_trainer: pov,
+          my_nicknames: state.rawReplayText === "__SAMPLE__" && !state.bo3Replays.length ? "treces_gc" : rawNicks,
           t1_roster_id: state.selectedRosterId.t1 || null,
           t1_paste_text: t1Paste || null,
           t2_ots_paste_text: t2OtsPaste || null,
@@ -1442,18 +2779,34 @@
 
       state.selectedRosterId.t2 = null;
       state.t2Inference = d;
+      state.t2CtsDirty = false;
       state.t2UserSpreads = {};
       (d.pokemon || []).forEach((m) => {
         state.t2UserSpreads[m.base_species] = Object.assign({}, m.active_spread || m.default_spread);
       });
       state.t2Validation = d.validation || null;
+      if (d.closed_sheet_inferred) {
+        await ensureCatalogOptionsLoaded(false);
+        state.t2CtsVisualEdit = true;
+      }
       $("t2-paste-drawer").style.display = "none";
       renderSavedTeamsList("t2");
       renderClampedSpPanel();
+      updateLaunchReadiness();
 
-      $("setup-status-msg").textContent = isEs
-        ? `66-SP resuelto para ${d.trainer_2_name} (${d.games_pooled} partida(s) · ${d.total_smogon_calcs} calcs Smogon en ${d.elapsed_ms}ms). Ajusta los sliders si lo deseas y pulsa "Iniciar Análisis Tensor Core".`
-        : `Solved 66-SP bounds for ${d.trainer_2_name} (${d.games_pooled} game(s) · ${d.total_smogon_calcs} Smogon calcs in ${d.elapsed_ms}ms). Adjust open SP sliders if desired and click "Run Tensor Core Analysis".`;
+      if (d.closed_sheet_inferred) {
+        $("setup-status-msg").textContent = d.t1_missing
+          ? (isEs
+              ? `Bo1 CTS detectado: equipo de ${d.trainer_2_name} inferido. Selecciona tu equipo 66-SP (trainer_1) para habilitar la auditoría.`
+              : `Bo1 CTS detected: ${d.trainer_2_name}'s sheet inferred. Select your 66-SP team (trainer_1) to enable analysis.`)
+          : (isEs
+              ? `Bo1 CTS listo para ${d.trainer_2_name} (${d.total_smogon_calcs} calcs en ${d.elapsed_ms}ms). Ajusta su hoja abajo si lo deseas y pulsa "Ejecutar Auditoría".`
+              : `Bo1 CTS ready for ${d.trainer_2_name} (${d.total_smogon_calcs} calcs in ${d.elapsed_ms}ms). Fine-tune the opponent sheet below and click "Run Match Audit".`);
+      } else {
+        $("setup-status-msg").textContent = isEs
+          ? `66-SP resuelto para ${d.trainer_2_name} (${d.games_pooled} partida(s) · ${d.total_smogon_calcs} calcs en ${d.elapsed_ms}ms).`
+          : `Solved 66-SP bounds for ${d.trainer_2_name} (${d.games_pooled} game(s) · ${d.total_smogon_calcs} calcs in ${d.elapsed_ms}ms).`;
+      }
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -1462,18 +2815,61 @@
     }
   }
 
+  function renderT1MissingCallout(listEl, statusEl, prev) {
+    const isEs = state.lang === "es";
+    const previewMons = (prev && prev.trainer_1_preview) || [];
+    const spritesStrip = previewMons.length
+      ? `<div class="t1-req-sprites">${previewMons
+          .map((m) => `<span class="t1-req-mon" title="${escapeHtml(m.species)}">${spritePairHtml(m.sprite_url, null, m.species, null)}</span>`)
+          .join("")}</div>`
+      : "";
+    listEl.innerHTML = `<div class="t1-required-callout">
+      <div class="t1-req-title">${isEs ? "Se requiere tu equipo 66-SP (trainer_1)" : "Your 66-SP Team (trainer_1) Is Required"}</div>
+      <div class="t1-req-desc">${
+        isEs
+          ? "Este replay no incluye tu Hoja Abierta (|showteam|). Selecciona tu equipo guardado en la lista de arriba o pega tu Showdown Paste exacto (66-SP) para analizar desde tu POV."
+          : "This closed-sheet replay does not contain your |showteam|. Pick your saved Team DB roster above or paste your exact 66-SP Showdown team to analyze from your POV."
+      }</div>
+      ${spritesStrip}
+      <div class="t1-req-actions">
+        <button type="button" class="btn btn-greatball btn-xs" id="btn-t1-callout-paste">${isEs ? "Pegar mi 66-SP" : "Paste My 66-SP"}</button>
+      </div>
+    </div>`;
+    statusEl.className = "sp-status warn";
+    statusEl.textContent = isEs ? "Falta Tu Equipo" : "Team Required";
+    const pasteBtn = $("btn-t1-callout-paste");
+    if (pasteBtn) {
+      pasteBtn.onclick = () => {
+        if ($("t1-paste-drawer")) $("t1-paste-drawer").style.display = "block";
+        if ($("t1-paste-input")) $("t1-paste-input").focus();
+      };
+    }
+  }
+
   function renderOtsMonGrid(containerId, statusId, validation) {
     const list = $(containerId);
     const statusEl = $(statusId);
     if (!list || !statusEl) return;
     if (!validation || !validation.pokemon || !validation.pokemon.length) {
+      if (containerId === "t1-ots-mon-grid" && state.previewData && !state.previewData.trainer_1_evless_ots_paste) {
+        renderT1MissingCallout(list, statusEl, state.previewData);
+        return;
+      }
+      const isBo1 = state.coachMatchMode === "bo1_cts";
       list.innerHTML = `<div class="ots-row"><span class="muted-sm">${
-        state.lang === "es"
-          ? "Ningún equipo seleccionado. Elige uno de la lista o usa 'Pegar OTS'."
-          : "No team selected. Pick one above or click 'Paste OTS'."
+        containerId === "t2-ots-mon-grid" && isBo1
+          ? (state.lang === "es"
+              ? "Carga tu replay Bo1 para inferir la hoja CTS del rival y editar sus objetos, habilidades, movimientos y 66 SP."
+              : "Upload your Bo1 replay to infer the opponent's CTS sheet and fine-tune items, abilities, moves, and 66 SP.")
+          : (state.lang === "es"
+              ? "Ningún equipo seleccionado. Elige uno de la lista o usa 'Pegar Paste'."
+              : "No team selected. Pick one above or click 'Paste Paste'.")
       }</span></div>`;
       statusEl.className = "sp-status warn";
-      statusEl.textContent = state.lang === "es" ? "Sin OTS" : "No OTS";
+      statusEl.textContent =
+        containerId === "t2-ots-mon-grid" && isBo1
+          ? (state.lang === "es" ? "Esperando replay Bo1" : "Awaiting Bo1 replay")
+          : (state.lang === "es" ? "Sin OTS" : "No OTS");
       return;
     }
 
@@ -1527,15 +2923,20 @@
     if (side === "t1") state.t1Validation = val;
     else state.t2Validation = val;
 
-    // If user pasted an EV-less OTS for trainer_2 while replays are loaded, auto-solve 66-SP bounds!
+    // If user pasted/edited a sheet for trainer_2 while a replay is loaded, re-solve cleanly!
     if (
       side === "t2" &&
       val &&
-      val.mode === "evless_ots" &&
       val.has_full_ots_metadata &&
-      (state.bo3Replays.length > 0 || state.rawReplayText)
+      (val.mode === "evless_ots" || Boolean(state.t2Inference)) &&
+      (Boolean(state.bo1Replay) || state.bo3Replays.length > 0 || state.rawReplayText)
     ) {
-      await runBo3OpponentInference(pasteText);
+      if (state.coachMatchMode === "bo1_cts") {
+        // Native Bo1 CTS preserves valid 66-SP allocations from the pasted sheet!
+        await runBo1OpponentCtsInfer(null, pasteText);
+      } else {
+        await runBo3OpponentInference(pasteText);
+      }
       return;
     }
 
@@ -1546,9 +2947,28 @@
       if ($("t2-ots-mon-grid")) $("t2-ots-mon-grid").style.display = "flex";
     }
     renderOtsMonGrid(`${side}-ots-mon-grid`, `${side}-sp-status`, val);
+    updateLaunchReadiness();
+
+    // If trainer_1 was just supplied after a closed-sheet preview, re-tighten trainer_2 clamps WITHOUT wiping CTS edits!
+    if (
+      side === "t1" &&
+      val &&
+      val.pokemon &&
+      val.pokemon.length &&
+      state.t2Inference &&
+      state.t2Inference.t1_missing &&
+      (Boolean(state.bo1Replay) || state.bo3Replays.length > 0 || state.rawReplayText)
+    ) {
+      if (state.coachMatchMode === "bo1_cts") {
+        await runBo1OpponentCtsInfer(buildCtsSheetPayload(), null);
+      } else {
+        await runBo3OpponentInference("");
+      }
+    }
   }
 
   async function renderPreviewBanner(prev) {
+    hideBo1PovPicker();
     state.previewData = prev;
     state.bo3GamesMeta = prev.games || [];
     state.activeGameIndex = prev.active_game_index || 0;
@@ -1559,13 +2979,17 @@
     state.t2Inference = null;
     state.t2UserSpreads = {};
 
+    // Auto-sync 2-flow switcher BEFORE rendering tabs so Bo1 CTS never flashes Bo3 tabs!
+    const isBo3Preview = Boolean(prev.match_mode === "bo3_ots" || prev.has_showteam_ots || (prev.games_count || 1) > 1);
+    setCoachMatchMode(isBo3Preview ? "bo3_ots" : "bo1_cts", false);
+
     $("replay-dropzone").style.display = "none";
     $("raw-replay-box").style.display = "none";
     $("detected-match-bar").style.display = "flex";
 
-    $("detected-format-badge").textContent = prev.format_name || "Regulation M-C";
+    $("detected-format-badge").textContent = prev.format_name || "Regulation M-D";
     $("detected-players-label").textContent = `${prev.trainer_1_name} vs. ${prev.trainer_2_name}`;
-    const gamesBadge = prev.games_count > 1 ? `Bo3 (${prev.games_count}G) · ` : "";
+    const gamesBadge = (prev.games_count || 1) > 1 ? `Bo3 (${prev.games_count}G) · ` : "";
     $("detected-turns-label").textContent = `${gamesBadge}${prev.num_turns} ${state.lang === "es" ? "turnos" : "turns"}`;
 
     $("t1-card-title").textContent = `${prev.trainer_1_name} (trainer_1)`;
@@ -1585,56 +3009,125 @@
 
     if (prev.suggested_t1_roster_id) {
       selectSavedRoster("t1", prev.suggested_t1_roster_id);
-    } else {
+    } else if (prev.trainer_1_evless_ots_paste) {
+      $("t1-paste-input").value = prev.trainer_1_evless_ots_paste;
       renderSavedTeamsList("t1");
+      await validateAndRenderSide("t1", prev.trainer_1_evless_ots_paste);
+    } else {
+      state.selectedRosterId.t1 = null;
+      state.t1Validation = null;
+      if ($("t1-paste-input")) $("t1-paste-input").value = "";
+      renderSavedTeamsList("t1");
+      renderOtsMonGrid("t1-ots-mon-grid", "t1-sp-status", null);
     }
 
-    $("btn-launch-analysis").disabled = false;
+    updateLaunchReadiness();
 
-    // Auto-run Zero-AI Clamped 66-SP Solver whenever |showteam| OTS is present in the replay(s)!
-    if (prev.has_showteam_ots) {
+    // Bo3 OTS with inline |showteam| -> auto-run Bo3 clamped 66-SP solver
+    if (prev.has_showteam_ots && state.coachMatchMode === "bo3_ots") {
       $("t2-paste-input").value = prev.trainer_2_evless_ots_paste || "";
       renderSavedTeamsList("t2");
       await runBo3OpponentInference(prev.trainer_2_evless_ots_paste || "");
       return;
     }
 
-    if (prev.suggested_t2_roster_id) {
+    // Bo3 OTS without inline |showteam| -> check saved rival roster match first
+    if (state.coachMatchMode === "bo3_ots" && prev.suggested_t2_roster_id) {
       selectSavedRoster("t2", prev.suggested_t2_roster_id);
-    } else {
-      renderSavedTeamsList("t2");
-      renderOtsMonGrid("t2-ots-mon-grid", "t2-sp-status", null);
+      return;
     }
 
-    $("setup-status-msg").textContent =
-      state.lang === "es"
-        ? `Replay detectado (${prev.num_turns} turnos). Selecciona tu equipo y pega el OTS del rival o elige uno guardado.`
-        : `Replay ready (${prev.num_turns} turns). Confirm your 66-SP roster and paste the opponent's OTS or pick a saved sheet.`;
+    // Native Bo1 Closed Sheet (CTS): ALWAYS invoke native `/api/bo1/cts-infer` and open Opponent CTS Builder!
+    renderSavedTeamsList("t2");
+    await ensureCatalogOptionsLoaded(false);
+    await runBo1OpponentCtsInfer(null, null);
+  }
+
+  async function handleBo1ReplayInput(rawText, filename, useSample, povOverride) {
+    if (!useSample && (!rawText || !rawText.trim())) return;
+    const rawNicks = ($("setup-my-nicknames") && $("setup-my-nicknames").value.trim()) || "";
+    const fname = filename || "Bo1 Replay";
+    const res = await fetch("/api/bo1/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        raw_input: useSample ? "" : rawText,
+        filename: fname,
+        use_sample: !!useSample,
+        pov_trainer: povOverride || (useSample ? "treces_gc" : null),
+        my_nicknames: useSample ? null : rawNicks,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      $("setup-status-msg").textContent = `Error: ${data.error || "Bo1 replay preview failed"}`;
+      return;
+    }
+    if (data.needs_pov_choice) {
+      // Do NOT corrupt state.bo1Replay/state.bo3Replays — let user click their nickname cleanly!
+      renderBo1PovPicker(data.detected_players || [], {
+        mode: "bo1_cts",
+        raw_input: rawText,
+        filename: fname,
+      });
+      $("setup-status-msg").textContent =
+        state.lang === "es"
+          ? "Selecciona tu nickname abajo para orientar tu perspectiva (trainer_1) y continuar."
+          : "Click your nickname below to set your perspective (trainer_1) and continue.";
+      return;
+    }
+    state.bo1Replay = useSample ? null : { filename: fname, raw_input: rawText };
+    state.bo3Replays = [];
+    state.rawReplayText = useSample ? "__SAMPLE__" : rawText;
+    await renderPreviewBanner(data);
   }
 
   async function handleBo3ReplayFiles(replayItems, useSample, povOverride) {
     if (!useSample && (!replayItems || !replayItems.length)) return;
-    if (useSample) {
-      state.bo3Replays = [];
-      state.rawReplayText = "__SAMPLE__";
-    } else {
-      state.bo3Replays = replayItems.slice(0, 3);
-      state.rawReplayText = state.bo3Replays[0].raw_input;
+    // In Bo1 CTS mode with a single replay, always route through native Bo1 CTS endpoint!
+    if (state.coachMatchMode === "bo1_cts" && !useSample && replayItems.length === 1) {
+      return handleBo1ReplayInput(replayItems[0].raw_input, replayItems[0].filename, false, povOverride);
     }
 
+    const candidateReplays = useSample ? [] : replayItems.slice(0, 3);
+    const rawNicks = ($("setup-my-nicknames") && $("setup-my-nicknames").value.trim()) || "";
     const res = await fetch("/api/bo3/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        replays: state.bo3Replays,
+        replays: candidateReplays,
         use_sample: !!useSample,
-        pov_trainer: povOverride || null,
+        pov_trainer: povOverride || (useSample ? "treces_gc" : null),
+        my_nicknames: useSample ? null : rawNicks,
       }),
     });
     const data = await res.json();
-    if (data.error) {
-      $("setup-status-msg").textContent = `Error: ${data.error}`;
+    if (!res.ok || data.error) {
+      if (data && data.error_code === "POV_NICKNAME_MISMATCH") {
+        // Show 1-click POV selector AND do not mutate state.bo3Replays before success!
+        renderBo1PovPicker(data.detected_players || [], {
+          mode: "bo3_ots",
+          replays: candidateReplays,
+        });
+        const players = (data.detected_players || []).join(", ");
+        const gIdx = data.game_index || 1;
+        $("setup-status-msg").textContent =
+          state.lang === "es"
+            ? `Perspectiva no resuelta en Juego ${gIdx} (${players || "—"}). Haz clic en tu nickname arriba para continuar.`
+            : `POV unresolved in Game ${gIdx} (${players || "—"}). Click your nickname above to continue.`;
+      } else {
+        $("setup-status-msg").textContent = `Error: ${data.error || "Replay preview failed"}`;
+      }
       return;
+    }
+
+    state.bo1Replay = null;
+    if (useSample) {
+      state.bo3Replays = [];
+      state.rawReplayText = "__SAMPLE__";
+    } else {
+      state.bo3Replays = candidateReplays;
+      state.rawReplayText = state.bo3Replays[0].raw_input;
     }
     // Sync client replay array with exact backend chronological order (Game 1 -> Game 2 -> Game 3)
     if (
@@ -1655,9 +3148,14 @@
 
   async function handleReplayInput(rawText, useSample, povOverride) {
     if (useSample) {
-      return handleBo3ReplayFiles([], true, povOverride);
+      return state.coachMatchMode === "bo1_cts"
+        ? handleBo1ReplayInput("", "Sample", true, povOverride)
+        : handleBo3ReplayFiles([], true, povOverride);
     }
     if (!rawText || !rawText.trim()) return;
+    if (state.coachMatchMode === "bo1_cts") {
+      return handleBo1ReplayInput(rawText, "Bo1 Replay", false, povOverride);
+    }
     return handleBo3ReplayFiles([{ filename: "Game 1", raw_input: rawText }], false, povOverride);
   }
 
@@ -1688,11 +3186,348 @@
         const hwShort = w.hardware_device ? ` · ${w.hardware_device}` : "";
         const statusTxt =
           w.state === "idle"
-            ? (isEs ? `T${w.turn} ✓` : `T${w.turn} ✓`)
+            ? (isEs ? `T${w.turn} OK` : `T${w.turn} OK`)
             : `T${w.turn} · ${w.phase || "SIM"} ${Number(w.pct || 0)}%`;
         return `<span class="worker-chip ${cls} ${doneCls}"><strong>${escapeHtml(w.worker)}</strong><span>${escapeHtml(hwShort)}</span><span>→ ${escapeHtml(statusTxt)}</span></span>`;
       })
       .join("");
+  }
+
+  function syncBrandSubLabel() {
+    const el = $("lbl-brand-sub");
+    const regTxt = (state.activeRegulation || "reg_md") === "reg_mc" ? "REG M-C" : "REG M-D";
+    if (el) el.textContent = `${regTxt} · TENSOR CORE`;
+    if ($("home-reg-pill")) $("home-reg-pill").textContent = `POKÉMON CHAMPIONS · ${regTxt}`;
+  }
+
+  function updateReviewLlmBanner() {
+    const banner = $("review-llm-banner");
+    if (!banner) return;
+    const isEs = state.lang === "es";
+    if (state.llmGeneratingAll || state.llmGeneratingTurn !== null) {
+      const st = state.llmStatus || {};
+      const modelName = state.llmModel || (st.models && st.models[0]) || st.configured_model || "qwen2.5:3b-instruct";
+      const targetTxt =
+        state.llmGeneratingTurn !== null
+          ? (isEs ? `Turno ${state.llmGeneratingTurn}` : `Turn ${state.llmGeneratingTurn}`)
+          : (isEs ? "todos los turnos" : "all turns");
+      banner.style.display = "flex";
+      banner.innerHTML = `<span>${
+        isEs
+          ? `LLM Local (${escapeHtml(modelName)}) generando insights AI grounded para ${escapeHtml(targetTxt)}...`
+          : `Local LLM (${escapeHtml(modelName)}) generating grounded AI insights for ${escapeHtml(targetTxt)}...`
+      }</span><span class="muted-xs">${isEs ? "Testigo + Skills activos" : "Witness + Skills active"}</span>`;
+    } else {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+    }
+  }
+
+  function renderLlmStatusPill() {
+    const pill = $("llm-status-pill");
+    const dot = $("llm-status-dot");
+    const lbl = $("llm-status-label");
+    if (!pill) return;
+    const isEs = state.lang === "es";
+    const st = state.llmStatus;
+    const setPillText = (txt, dotCls, borderCol, titleTxt) => {
+      if (lbl) lbl.textContent = txt;
+      else pill.textContent = `${txt}`;
+      if (dot) dot.className = `llm-dot ${dotCls}`;
+      pill.style.borderColor = borderCol || "";
+      if (titleTxt) pill.title = titleTxt;
+    };
+
+    if (state.llmGeneratingAll || state.llmGeneratingTurn !== null) {
+      setPillText(
+        isEs ? "LLM Generando..." : "LLM Generating...",
+        "busy",
+        "rgba(56, 189, 248, 0.7)",
+        isEs ? "Haz click para abrir configuración LLM" : "Click to open Local LLM settings"
+      );
+      return;
+    }
+    if (!st) {
+      setPillText("LLM ...", "fallback", "", isEs ? "Configurar LLM Local" : "Configure Local LLM");
+      return;
+    }
+    if (st.available) {
+      const models = st.models || [];
+      const chosen = state.llmModel || models[0] || st.configured_model || st.default_model || "ollama";
+      const activeShort = String(chosen).split(":")[0];
+      setPillText(
+        models.length ? `Ollama · ${activeShort}` : (isEs ? "Ollama (sin modelo)" : "Ollama (no model)"),
+        models.length ? "online" : "fallback",
+        models.length ? "rgba(16, 185, 129, 0.58)" : "rgba(245, 158, 11, 0.55)",
+        models.length
+          ? `${isEs ? "Click para configurar" : "Click to configure"} · Models: ${models.join(", ")} (${st.endpoint})`
+          : `Ollama running at ${st.endpoint}, pull: ${st.default_model || "qwen2.5:3b-instruct"}`
+      );
+    } else {
+      setPillText(
+        isEs ? "Witness (LLM Off)" : "Witness (LLM Off)",
+        "fallback",
+        "rgba(245, 158, 11, 0.45)",
+        isEs
+          ? "Ollama offline — usando comentarios deterministas Witness. Click para conectar o probar Ollama."
+          : "Ollama offline — using grounded Witness commentary. Click to configure or test Ollama."
+      );
+    }
+  }
+
+  async function refreshLlmStatusPill(forceRefresh = false, endpointOverride = null) {
+    try {
+      const params = new URLSearchParams();
+      if (forceRefresh) params.set("force", "1");
+      if (endpointOverride) params.set("endpoint", endpointOverride);
+      const qStr = params.toString();
+      const res = await fetch(`/api/telemetry/llm-status${qStr ? `?${qStr}` : ""}`);
+      const data = await res.json();
+      if (data && data.ok !== false) {
+        state.llmStatus = data;
+        if (!state.llmEndpoint && data.configured_endpoint) state.llmEndpoint = data.configured_endpoint;
+        if (!state.llmModel && data.configured_model) state.llmModel = data.configured_model;
+        if (typeof data.auto_comment === "boolean") state.llmAutoComment = data.auto_comment;
+        renderLlmStatusPill();
+      }
+    } catch (_) {
+      renderLlmStatusPill();
+    }
+  }
+
+  function populateLlmModalControls() {
+    const isEs = state.lang === "es";
+    const st = state.llmStatus || {};
+    const epInput = $("llm-endpoint-input");
+    const modSel = $("llm-model-select");
+    const modCustom = $("llm-model-custom");
+    const autoChk = $("chk-llm-auto-comment");
+    const badge = $("llm-modal-badge");
+    const helpBox = $("llm-offline-help");
+
+    if (epInput) epInput.value = state.llmEndpoint || st.endpoint || "http://127.0.0.1:11434";
+    const detectedModels = Array.isArray(st.models) ? st.models : [];
+    const activeModel = state.llmModel || detectedModels[0] || st.configured_model || st.default_model || "qwen2.5:3b-instruct";
+    if (modSel) {
+      const opts = detectedModels.length ? detectedModels : [activeModel];
+      modSel.innerHTML = opts
+        .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+        .join("");
+      if (opts.includes(activeModel)) modSel.value = activeModel;
+    }
+    if (modCustom) modCustom.value = activeModel;
+    if (autoChk) autoChk.checked = state.llmAutoComment !== false;
+    if (badge) {
+      badge.textContent = st.available
+        ? (isEs ? "Ollama En Línea" : "Ollama Online")
+        : (isEs ? "Modo Witness (Ollama Offline)" : "Witness Fallback (Ollama Offline)");
+      badge.style.borderColor = st.available ? "rgba(34, 197, 94, 0.55)" : "rgba(245, 158, 11, 0.55)";
+      badge.style.color = st.available ? "#86efac" : "#fde68a";
+    }
+    if (helpBox) {
+      if (st.available && detectedModels.length) {
+        helpBox.style.display = "none";
+      } else {
+        helpBox.style.display = "block";
+        helpBox.innerHTML = isEs
+          ? `<strong>Ollama no detectado o sin modelo descargado:</strong> Ejecuta <code>ollama serve</code> y <code>ollama pull ${escapeHtml(st.default_model || "qwen2.5:3b-instruct")}</code> (los scripts <code>start_replay_coach.sh / .bat</code> lo hacen automáticamente al iniciar Studio).`
+          : `<strong>Ollama not detected or missing model:</strong> Run <code>ollama serve</code> and <code>ollama pull ${escapeHtml(st.default_model || "qwen2.5:3b-instruct")}</code> (<code>start_replay_coach.sh / .bat</code> auto-start this on launch).`;
+      }
+    }
+  }
+
+  async function openLlmModal() {
+    if ($("llm-modal")) $("llm-modal").style.display = "flex";
+    populateLlmModalControls();
+    await refreshLlmStatusPill(true);
+    populateLlmModalControls();
+  }
+
+  function closeLlmModal() {
+    if ($("llm-modal")) $("llm-modal").style.display = "none";
+  }
+
+  async function saveLlmSettings() {
+    const isEs = state.lang === "es";
+    const ep = ($("llm-endpoint-input") && $("llm-endpoint-input").value.trim()) || "http://127.0.0.1:11434";
+    const customM = ($("llm-model-custom") && $("llm-model-custom").value.trim()) || "";
+    const selM = ($("llm-model-select") && $("llm-model-select").value.trim()) || "";
+    const chosenModel = customM || selM || "qwen2.5:3b-instruct";
+    const autoCmt = Boolean($("chk-llm-auto-comment") && $("chk-llm-auto-comment").checked);
+    const stEl = $("llm-modal-status");
+    try {
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          llm_endpoint: ep,
+          llm_model: chosenModel,
+          llm_auto_comment: autoCmt,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok || !d.ok) {
+        if (stEl) stEl.textContent = `Error: ${d.error || "Failed to save"}`;
+        return;
+      }
+      state.llmEndpoint = d.llm_endpoint || ep;
+      state.llmModel = d.llm_model || chosenModel;
+      state.llmAutoComment = d.llm_auto_comment !== false;
+      await refreshLlmStatusPill(true);
+      populateLlmModalControls();
+      if (stEl) {
+        stEl.textContent = isEs
+          ? `Ajustes LLM guardados en DuckDB (${state.llmModel} @ ${state.llmEndpoint}).`
+          : `LLM settings saved in DuckDB (${state.llmModel} @ ${state.llmEndpoint}).`;
+      }
+    } catch (err) {
+      if (stEl) stEl.textContent = `Error: ${String(err)}`;
+    }
+  }
+
+  async function testLlmConnection() {
+    const isEs = state.lang === "es";
+    const ep = ($("llm-endpoint-input") && $("llm-endpoint-input").value.trim()) || state.llmEndpoint || "http://127.0.0.1:11434";
+    const customM = ($("llm-model-custom") && $("llm-model-custom").value.trim()) || "";
+    const selM = ($("llm-model-select") && $("llm-model-select").value.trim()) || "";
+    const chosenModel = customM || selM || state.llmModel || "qwen2.5:3b-instruct";
+    const stEl = $("llm-modal-status");
+    const resBox = $("llm-test-result-box");
+    if (stEl) stEl.textContent = isEs ? "Probando prompt VGC en tiempo real..." : "Testing live VGC coaching prompt...";
+    if (resBox) resBox.style.display = "none";
+    try {
+      const res = await fetch("/api/telemetry/llm-test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: ep, model: chosenModel, lang: state.lang }),
+      });
+      const d = await res.json();
+      await refreshLlmStatusPill(true, ep);
+      populateLlmModalControls();
+      if (resBox) {
+        resBox.style.display = "block";
+        resBox.innerHTML = `
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:5px">
+            <strong>${d.source === "local_llm" ? "Ollama Online" : "Deterministic Fallback"} · ${escapeHtml(d.active_model || chosenModel)}</strong>
+            <span class="tag-neutral">${Number(d.latency_ms || 0).toFixed(0)} ms</span>
+          </div>
+          <div>${escapeHtml(d.sample_comment || "")}</div>
+        `;
+      }
+      if (stEl) {
+        stEl.textContent = d.available
+          ? (isEs ? `Conexión verificada (${d.latency_ms} ms).` : `Connection verified (${d.latency_ms} ms).`)
+          : (isEs ? "Ollama offline — se verificó el fallback determinista Witness." : "Ollama offline — deterministic Witness fallback verified.");
+      }
+    } catch (err) {
+      if (stEl) stEl.textContent = `Error: ${String(err)}`;
+    }
+  }
+
+  async function runAutoOrManualMatchLlmComments(opts = {}) {
+    if (state.llmGeneratingAll) return;
+    const turnsMap = state.turnResults || {};
+    if (!Object.keys(turnsMap).length) return;
+    const autoMode = Boolean(opts.auto);
+    if (autoMode && state.llmAutoComment === false) return;
+    state.llmGeneratingAll = true;
+    renderLlmStatusPill();
+    updateReviewLlmBanner();
+    const activeTurnData = turnsMap[state.currentTurn];
+    if (activeTurnData) renderTurnPanel(activeTurnData);
+    try {
+      const teamFolder =
+        ($("telemetry-team-select") && $("telemetry-team-select").value) ||
+        state.selectedRosterId.t1 ||
+        null;
+      const activeGNum =
+        (state.bo3GamesMeta &&
+          state.bo3GamesMeta[state.activeGameIndex || 0] &&
+          state.bo3GamesMeta[state.activeGameIndex || 0].game_index) ||
+        (state.activeGameIndex || 0) + 1;
+      const res = await fetch("/api/telemetry/comment-match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          turn_results: turnsMap,
+          lang: state.lang,
+          style: state.style,
+          game_number: activeGNum,
+          model: state.llmModel || null,
+          endpoint: state.llmEndpoint || null,
+          team_folder: teamFolder,
+          allow_fallback: true,
+        }),
+      });
+      const payload = await res.json();
+      if (payload && payload.ok && payload.comments_by_turn) {
+        Object.keys(payload.comments_by_turn).forEach((k) => {
+          state.llmCommentsByTurn[parseInt(k, 10)] = payload.comments_by_turn[k];
+        });
+        const llmCnt = (payload.source_counts && payload.source_counts.local_llm) || 0;
+        state.llmMeta = {
+          source_label: llmCnt > 0 ? "Ollama" : "Witness Engine",
+          model: payload.model || (llmCnt > 0 ? (state.llmModel || "qwen2.5:3b-instruct") : "grounded-fallback"),
+        };
+      }
+    } catch (_) {
+      // Non-blocking: UI keeps Tensor Core turn analysis intact
+    } finally {
+      state.llmGeneratingAll = false;
+      renderLlmStatusPill();
+      updateReviewLlmBanner();
+      const curData = state.turnResults[state.currentTurn];
+      if (curData) renderTurnPanel(curData);
+    }
+  }
+
+  async function regenerateSingleTurnLlmComment(turnNum) {
+    const tData = state.turnResults && state.turnResults[turnNum];
+    if (!tData || state.llmGeneratingTurn === turnNum) return;
+    state.llmGeneratingTurn = turnNum;
+    renderLlmStatusPill();
+    updateReviewLlmBanner();
+    if (state.currentTurn === turnNum) renderTurnPanel(tData);
+    try {
+      const teamFolder =
+        ($("telemetry-team-select") && $("telemetry-team-select").value) ||
+        state.selectedRosterId.t1 ||
+        null;
+      const activeGNum =
+        (state.bo3GamesMeta &&
+          state.bo3GamesMeta[state.activeGameIndex || 0] &&
+          state.bo3GamesMeta[state.activeGameIndex || 0].game_index) ||
+        (state.activeGameIndex || 0) + 1;
+      const res = await fetch("/api/telemetry/comment-turn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          turn_data: tData,
+          lang: state.lang,
+          style: state.style,
+          game_number: activeGNum,
+          model: state.llmModel || null,
+          endpoint: state.llmEndpoint || null,
+          team_folder: teamFolder,
+          allow_fallback: true,
+        }),
+      });
+      const payload = await res.json();
+      if (payload && payload.ok && payload.comment) {
+        state.llmCommentsByTurn[turnNum] = payload.comment;
+        state.llmMeta = {
+          source_label: payload.source === "local_llm" ? "Ollama" : "Witness Engine",
+          model: payload.model || "grounded-fallback",
+        };
+      }
+    } catch (_) {
+    } finally {
+      state.llmGeneratingTurn = null;
+      renderLlmStatusPill();
+      updateReviewLlmBanner();
+      const curData = state.turnResults[state.currentTurn];
+      if (curData) renderTurnPanel(curData);
+    }
   }
 
   function syncComputeModeSelectors() {
@@ -1700,28 +3535,28 @@
     const hasCuda = Boolean(state.app && state.app.device_type === "cuda");
     const hw = (state.app && state.app.hardware_topology) || {};
     const recMode = hw.recommended_mode || (hasCuda ? "auto" : "cpu_parallel");
-    const gpuS = hw.gpu_streams || (hasCuda ? 2 : 0);
+    const sbMax = hw.superbatch_max_cells || 9;
+    const sbCpuW = hw.superbatch_cpu_lp_workers || 6;
     const bo3CpuW = hw.bo3_cpu_parallel_workers || 4;
     const leadCpuW = hw.lead_cpu_parallel_workers || 8;
-    const bo3HybW = hw.bo3_hybrid_cpu_workers || 4;
-    const leadHybW = hw.lead_hybrid_cpu_workers || 6;
-    const recTag = isEs ? " ★ Recomendado" : " ★ Recommended";
+    const leadHybW = hw.lead_hybrid_cpu_workers || sbCpuW;
+    const recTag = isEs ? " · Recomendado" : " · Recommended";
 
     const setupSel = $("setup-compute-mode");
     if (setupSel && setupSel.options && setupSel.options.length >= 3) {
       setupSel.options[0].textContent = hasCuda
         ? (isEs
-            ? `⚡ Híbrido (${gpuS} GPU Streams + ${bo3HybW} CPU)${recMode === "auto" ? recTag : ""}`
-            : `⚡ Hybrid (${gpuS} GPU Streams + ${bo3HybW} CPU)${recMode === "auto" ? recTag : ""}`)
-        : (isEs ? "⚡ Híbrido (Sin CUDA → CPU)" : "⚡ Hybrid (No CUDA → CPU)");
+            ? `SuperBatch Híbrido (GPU ≤${sbMax} + ${sbCpuW} CPU HiGHS/LQRE)${recMode === "auto" ? recTag : ""}`
+            : `Hybrid SuperBatch (GPU ≤${sbMax} + ${sbCpuW} CPU HiGHS/LQRE)${recMode === "auto" ? recTag : ""}`)
+        : (isEs ? "Híbrido (Sin CUDA → CPU)" : "Hybrid (No CUDA → CPU)");
       setupSel.options[1].textContent = hasCuda
         ? (isEs
-            ? `🚀 Solo GPU (${gpuS} CUDA Streams)${recMode === "gpu_only" ? recTag : ""}`
-            : `🚀 GPU Only (${gpuS} CUDA Streams)${recMode === "gpu_only" ? recTag : ""}`)
-        : (isEs ? "🚀 Solo GPU (CUDA no activo)" : "🚀 GPU Only (CUDA not active)");
+            ? `Solo GPU SuperBatch (≤${sbMax} Batch)${recMode === "gpu_only" ? recTag : ""}`
+            : `GPU SuperBatch Only (≤${sbMax} Batch)${recMode === "gpu_only" ? recTag : ""}`)
+        : (isEs ? "Solo GPU (CUDA no activo)" : "GPU Only (CUDA not active)");
       setupSel.options[2].textContent = isEs
-        ? `🧵 CPU Paralelo (${bo3CpuW} Procesos)${recMode === "cpu_parallel" ? recTag : ""}`
-        : `🧵 CPU Parallel (${bo3CpuW} Processes)${recMode === "cpu_parallel" ? recTag : ""}`;
+        ? `CPU Paralelo (${bo3CpuW} Procesos)${recMode === "cpu_parallel" ? recTag : ""}`
+        : `CPU Parallel (${bo3CpuW} Processes)${recMode === "cpu_parallel" ? recTag : ""}`;
       if (!setupSel.dataset.autoSetBest) {
         setupSel.value = recMode;
         setupSel.dataset.autoSetBest = "1";
@@ -1732,17 +3567,17 @@
     if (llSel && llSel.options && llSel.options.length >= 3) {
       llSel.options[0].textContent = hasCuda
         ? (isEs
-            ? `⚡ Híbrido (${gpuS} GPU Streams + ${leadHybW} CPU)${recMode === "auto" ? recTag : ""}`
-            : `⚡ Hybrid (${gpuS} GPU Streams + ${leadHybW} CPU)${recMode === "auto" ? recTag : ""}`)
-        : (isEs ? "⚡ Híbrido (Sin CUDA → CPU)" : "⚡ Hybrid (No CUDA → CPU)");
+            ? `SuperBatch Híbrido (GPU ≤${sbMax} + ${leadHybW} CPU)${recMode === "auto" ? recTag : ""}`
+            : `Hybrid SuperBatch (GPU ≤${sbMax} + ${leadHybW} CPU)${recMode === "auto" ? recTag : ""}`)
+        : (isEs ? "Híbrido (Sin CUDA → CPU)" : "Hybrid (No CUDA → CPU)");
       llSel.options[1].textContent = hasCuda
         ? (isEs
-            ? `🚀 Solo GPU (${gpuS} CUDA Streams)${recMode === "gpu_only" ? recTag : ""}`
-            : `🚀 GPU Only (${gpuS} CUDA Streams)${recMode === "gpu_only" ? recTag : ""}`)
-        : (isEs ? "🚀 Solo GPU (CUDA no activo)" : "🚀 GPU Only (CUDA not active)");
+            ? `Solo GPU SuperBatch (≤${sbMax} Batch)${recMode === "gpu_only" ? recTag : ""}`
+            : `GPU SuperBatch Only (≤${sbMax} Batch)${recMode === "gpu_only" ? recTag : ""}`)
+        : (isEs ? "Solo GPU (CUDA no activo)" : "GPU Only (CUDA not active)");
       llSel.options[2].textContent = isEs
-        ? `🧵 CPU Paralelo (${leadCpuW} Procesos)${recMode === "cpu_parallel" ? recTag : ""}`
-        : `🧵 CPU Parallel (${leadCpuW} Processes)${recMode === "cpu_parallel" ? recTag : ""}`;
+        ? `CPU Paralelo (${leadCpuW} Procesos)${recMode === "cpu_parallel" ? recTag : ""}`
+        : `CPU Parallel (${leadCpuW} Processes)${recMode === "cpu_parallel" ? recTag : ""}`;
       if (!llSel.dataset.autoSetBest) {
         llSel.value = recMode;
         llSel.dataset.autoSetBest = "1";
@@ -1763,11 +3598,11 @@
       feed.innerHTML = `<div class="log-waiting-banner">${
         isCpuOnlyRun
           ? (isEs
-              ? "⚙️ Procesos CPU Multi-Core ejecutando cada turno una sola vez en paralelo. Esperando a que terminen todos los workers para reconstruir el log ordenado (Turno 1 → N)..."
-              : "⚙️ Multi-Core CPU worker processes are computing each turn strictly once in parallel. Waiting for all workers to finish before reconstructing the ordered log (Turn 1 → N)...")
+              ? "Procesos CPU Multi-Core ejecutando cada turno una sola vez en paralelo. Esperando a que terminen todos los workers para reconstruir el log ordenado (Turno 1 → N)..."
+              : "Multi-Core CPU worker processes are computing each turn strictly once in parallel. Waiting for all workers to finish before reconstructing the ordered log (Turn 1 → N)...")
           : (isEs
-              ? "⚙️ Trabajadores GPU + CPU ejecutando cada turno una sola vez en paralelo. Esperando a que terminen todos los hilos para reconstruir y mostrar el log completo en orden (Turno 1 → N) con etiqueta de hardware..."
-              : "⚙️ GPU + CPU workers are computing each turn strictly once in parallel. Waiting for all workers to finish before reconstructing and displaying the complete ordered log (Turn 1 → N) with hardware tags...")
+              ? "Trabajadores GPU + CPU ejecutando cada turno una sola vez en paralelo. Esperando a que terminen todos los hilos para reconstruir y mostrar el log completo en orden (Turno 1 → N) con etiqueta de hardware..."
+              : "GPU + CPU workers are computing each turn strictly once in parallel. Waiting for all workers to finish before reconstructing and displaying the complete ordered log (Turn 1 → N) with hardware tags...")
       }</div>`;
       return;
     }
@@ -1863,7 +3698,10 @@
       const reg = Math.max(0, Number(act.nash_regret || 0));
       const vk = tr.verdict_key || "good";
       if (counts[vk] !== undefined) counts[vk] += 1;
-      accSum += 100.0 * Math.exp(-2.2 * reg);
+      let tAcc = 100.0 * Math.exp(-1.85 * reg);
+      if (vk === "strict_dominated") tAcc *= 0.55;
+      else if (vk === "weak_dominated") tAcc *= 0.78;
+      accSum += Math.max(0, Math.min(100, tAcc));
       if (reg > worstReg) {
         worstReg = reg;
         worstTurn = tr.turn;
@@ -1942,6 +3780,8 @@
 
     if (!isResume) {
       state.turnResults = {};
+      state.llmCommentsByTurn = {};
+      state.llmMeta = null;
       state.pipelineLogs = [];
       state.matchSummary = null;
       state.autoPausedTurns = {};
@@ -2013,15 +3853,17 @@
       try {
         const plan = JSON.parse(ev.data || "{}");
         const isEs = state.lang === "es";
-        const hwTxt = plan.use_gpu
-          ? (plan.cpu_workers > 0
-              ? `GPU (${plan.gpu_device_name || state.app.device}) + ${plan.cpu_workers} CPU`
-              : `GPU (${plan.gpu_device_name || state.app.device})`)
-          : `${plan.cpu_workers || 1} CPU Workers (${plan.threads_per_cpu_worker || 1}T/worker)`;
+        const hwTxt = plan.superbatch_enabled
+          ? `${plan.pipeline_arch || `GPU-SB + ${plan.cpu_workers || 6} CPU-LP`} (${plan.gpu_device_name || state.app.device})`
+          : plan.use_gpu
+            ? (plan.cpu_workers > 0
+                ? `GPU (${plan.gpu_device_name || state.app.device}) + ${plan.cpu_workers} CPU`
+                : `GPU (${plan.gpu_device_name || state.app.device})`)
+            : `${plan.cpu_workers || 1} CPU Workers (${plan.threads_per_cpu_worker || 1}T/worker)`;
         $("live-tile-badge").textContent = String(plan.mode || "auto").toUpperCase();
         $("live-tile-text").textContent = isEs
-          ? `Balanceador listo: ${hwTxt} · ${plan.total_scheduled_turns || (plan.turns || []).length} turnos únicos (esperando fin para reconstruir log ordenado)`
-          : `Balancer ready: ${hwTxt} · ${plan.total_scheduled_turns || (plan.turns || []).length} unique turns (waiting for join to reconstruct ordered log)`;
+          ? `Balanceador listo: ${hwTxt} · ${plan.total_scheduled_turns || (plan.turns || []).length} turnos únicos`
+          : `Balancer ready: ${hwTxt} · ${plan.total_scheduled_turns || (plan.turns || []).length} unique turns`;
       } catch (_) {}
     });
 
@@ -2038,7 +3880,7 @@
         const activeList = snap.active_workers || [];
         renderLiveWorkersStrip(activeList);
         const summaryActive = activeList
-          .map((w) => `[${w.worker}: T${w.turn}${w.state === "idle" ? " ✓" : ` ${w.pct || 0}%`}]`)
+          .map((w) => `[${w.worker}: T${w.turn}${w.state === "idle" ? " OK" : ` ${w.pct || 0}%`}]`)
           .join("  ");
         if (summaryActive) {
           $("live-tile-text").textContent = summaryActive;
@@ -2112,7 +3954,7 @@
       const sStats = payload.scheduler_stats;
       const schedTxt = sStats
         ? (sStats.has_gpu && sStats.gpu_turns > 0
-            ? ` (${sStats.gpu_turns} GPU · ${sStats.cpu_turns} CPU · ${sStats.elapsed_s}s)`
+            ? ` (${sStats.gpu_turns} GPU-SB · ${sStats.cpu_turns} CPU-LP [${sStats.cpu_workers || 1}W] · ${sStats.elapsed_s}s)`
             : ` (${sStats.cpu_turns} CPU [${sStats.cpu_workers || 1}W] · ${sStats.elapsed_s}s)`)
         : "";
       $("live-tile-text").textContent =
@@ -2131,6 +3973,9 @@
       }
       updatePipelineActionButtons();
       selectTurn(1, false, false);
+      if (doneCnt > 0) {
+        runAutoOrManualMatchLlmComments({ auto: true });
+      }
     });
 
     es.onerror = () => {
@@ -2147,7 +3992,9 @@
       await cancelActiveStream();
     }
 
-    // Verify all 6 opponent Pokémon sum to exactly 66 SP when in Clamped Slider mode
+    const isNativeBo1 = state.coachMatchMode === "bo1_cts" && state.bo3Replays.length <= 1;
+
+    // Verify all opponent Pokémon sum to 66 SP when in Clamped Slider mode
     if (state.t2Inference && state.t2Inference.pokemon) {
       const incomplete = state.t2Inference.pokemon.filter((m) => {
         const sp = state.t2UserSpreads[m.base_species] || {};
@@ -2157,41 +4004,87 @@
         const names = incomplete.map((m) => m.base_species).join(", ");
         $("setup-status-msg").textContent =
           state.lang === "es"
-            ? `Completa exactamente 66 SP para: ${names} (o pulsa "Auto-Completar").`
-            : `Assign exactly 66 SP for: ${names} (or click "Auto-Fill Defaults").`;
+            ? `Completa exactamente 66 SP para: ${names} (o pulsa "Auto-SP").`
+            : `Assign exactly 66 SP for: ${names} (or click "Auto-SP").`;
         return;
       }
     }
 
     const pov = $("setup-pov-select").value || null;
+    const rawNicks = ($("setup-my-nicknames") && $("setup-my-nicknames").value.trim()) || "";
     const t1Id = state.selectedRosterId.t1 || null;
     const t2Id = state.t2Inference ? null : (state.selectedRosterId.t2 || null);
     const t1Paste = $("t1-paste-input").value || "";
     const t2Paste = state.t2Inference ? "" : ($("t2-paste-input").value || "");
 
-    const loadRes = await fetch("/api/bo3/load", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        replays: state.bo3Replays.length ? state.bo3Replays : null,
-        pov_trainer: pov,
-        t1_roster_id: t1Id,
-        t2_roster_id: t2Id,
-        t1_paste_text: t1Paste,
-        t2_paste_text: t2Paste,
-        t2_user_spreads: state.t2Inference ? state.t2UserSpreads : null,
-        active_game_index: state.activeGameIndex || 0,
-        t1_save_meta: {
-          save_to_db: $("t1-save-db-check").checked,
-          display_name: $("t1-save-name").value,
-        },
-        t2_save_meta: {
-          save_to_db: $("t2-save-db-check").checked,
-          display_name: $("t2-save-name").value,
-        },
-      }),
-    });
+    let loadRes;
+    if (isNativeBo1) {
+      // Native Bo1 CTS load: passes structured cts_sheet + spreads directly so zero edits are ever lost!
+      const isSampleBo1 = state.rawReplayText === "__SAMPLE__" && !(state.bo1Replay && state.bo1Replay.raw_input);
+      loadRes = await fetch("/api/bo1/load", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raw_input: isSampleBo1 ? "" : (state.bo1Replay && state.bo1Replay.raw_input) || state.rawReplayText,
+          filename: (state.bo1Replay && state.bo1Replay.filename) || "Bo1 Replay",
+          pov_trainer: pov,
+          my_nicknames: isSampleBo1 ? "treces_gc" : rawNicks,
+          t1_roster_id: t1Id,
+          t1_paste_text: t1Paste,
+          cts_sheet: state.t2Inference ? buildCtsSheetPayload() : null,
+          t2_paste_text: t2Paste,
+          t2_user_spreads: state.t2Inference ? state.t2UserSpreads : null,
+          t1_save_meta: {
+            save_to_db: $("t1-save-db-check").checked,
+            display_name: $("t1-save-name").value,
+          },
+          t2_save_meta: {
+            save_to_db: $("t2-save-db-check").checked,
+            display_name: $("t2-save-name").value,
+          },
+        }),
+      });
+    } else {
+      // Bo3 OTS series load
+      if (state.t2CtsDirty && state.t2Inference && state.t2Inference.pokemon) {
+        const okSync = await runBo3OpponentInference(buildCurrentT2InferredPaste());
+        if (okSync === false) return;
+        state.t2CtsDirty = false;
+      }
+      loadRes = await fetch("/api/bo3/load", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          replays: state.bo3Replays.length ? state.bo3Replays : null,
+          pov_trainer: pov,
+          my_nicknames: state.rawReplayText === "__SAMPLE__" && !state.bo3Replays.length ? "treces_gc" : rawNicks,
+          t1_roster_id: t1Id,
+          t2_roster_id: t2Id,
+          t1_paste_text: t1Paste,
+          t2_paste_text: t2Paste,
+          t2_user_spreads: state.t2Inference ? state.t2UserSpreads : null,
+          active_game_index: state.activeGameIndex || 0,
+          t1_save_meta: {
+            save_to_db: $("t1-save-db-check").checked,
+            display_name: $("t1-save-name").value,
+          },
+          t2_save_meta: {
+            save_to_db: $("t2-save-db-check").checked,
+            display_name: $("t2-save-name").value,
+          },
+        }),
+      });
+    }
     const appSummary = await loadRes.json();
+    if (appSummary.missing_t1_team) {
+      $("setup-status-msg").textContent =
+        state.lang === "es"
+          ? "Selecciona tu equipo guardado (Team DB) o pega tu Showdown Paste (66-SP) de trainer_1 antes de analizar."
+          : "Select your saved Team DB roster or paste your 66-SP trainer_1 Showdown team before analyzing.";
+      if ($("t1-paste-drawer")) $("t1-paste-drawer").style.display = "block";
+      updateLaunchReadiness();
+      return;
+    }
     if (appSummary.error) {
       $("setup-status-msg").textContent = `Error: ${appSummary.error}`;
       return;
@@ -2220,20 +4113,40 @@
     if (!state.app || !state.app.replay) return;
     const rep = state.app.replay;
     $("match-title").textContent = `${rep.trainer_1_name} vs. ${rep.trainer_2_name}`;
-    $("ots-match-indicator").textContent = rep.format_name || "Reg M-C";
+    $("ots-match-indicator").textContent = state.app.closed_sheet_inferred
+      ? `${rep.format_name || "Reg M-D"} · ${state.lang === "es" ? "Sin OTS" : "Closed-Sheet"}`
+      : (rep.format_name || "Reg M-D");
 
     const tSel = $("telemetry-team-select");
-    tSel.innerHTML = "";
-    const tList =
-      state.app.telemetry_teams && state.app.telemetry_teams.length
-        ? state.app.telemetry_teams
-        : ["my_team"];
-    tList.forEach((tf) => {
-      const opt = document.createElement("option");
-      opt.value = tf;
-      opt.textContent = tf;
-      tSel.appendChild(opt);
-    });
+    if (tSel) {
+      const prevVal = tSel.value;
+      tSel.innerHTML = "";
+      const existingTeams = (state.app.telemetry_teams || []).slice();
+      const ownRosters = ((state.app && state.app.rosters) || []).filter((r) => (r.team_scope || "own") !== "rival");
+      const seen = new Set();
+      const addOpt = (val, label) => {
+        const clean = String(val || "").trim();
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        const opt = document.createElement("option");
+        opt.value = clean;
+        opt.textContent = label;
+        tSel.appendChild(opt);
+      };
+      ownRosters.forEach((r) => {
+        const slug = String(r.roster_id || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_").replace(/^_+|_+$/g, "");
+        const hasCsv = existingTeams.includes(slug);
+        addOpt(slug, `${r.display_name || r.roster_id} ${hasCsv ? "[CSV]" : "(+CSV)"}`);
+      });
+      existingTeams.forEach((tf) => addOpt(tf, `${tf}`));
+      if (!seen.size) addOpt("my_team", "my_team");
+
+      const prefT1 = state.selectedRosterId && state.selectedRosterId.t1
+        ? String(state.selectedRosterId.t1).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_").replace(/^_+|_+$/g, "")
+        : "";
+      if (prefT1 && seen.has(prefT1)) tSel.value = prefT1;
+      else if (prevVal && seen.has(prevVal)) tSel.value = prevVal;
+    }
   }
 
   function getActiveCommentary(tr) {
@@ -2426,7 +4339,10 @@
           resources: { label: isEs ? "Sash, Mega y Objetos" : "Shields, Items & Mega Reserve", desc: "" },
           field_tempo: { label: isEs ? "Speed Control, Clima y Campo" : "Speed Control, Weather & Field", desc: "" },
         };
-    const glossaryPillars = (state.app && state.app.glossary && state.app.glossary.pillars) || {};
+    const glossaryPillars =
+      (state.app && state.app.terminology && state.app.terminology.pillars) ||
+      (state.app && state.app.glossary && state.app.glossary.pillars) ||
+      {};
     const getPillarInfo = (pkey) => {
       const regEntry = glossaryPillars[pkey] && glossaryPillars[pkey][state.lang] && glossaryPillars[pkey][state.lang][state.style];
       if (regEntry && regEntry.label) return { label: regEntry.label, desc: regEntry.desc || "" };
@@ -2485,17 +4401,42 @@
         })
         .join("");
       const bulletCount = (com.bullets || []).length;
+      const aiComment = state.llmCommentsByTurn[data.turn];
+      const aiBusy = Boolean(state.llmGeneratingAll || state.llmGeneratingTurn === data.turn);
+      const aiMetaBadge = state.llmMeta
+        ? `${state.llmMeta.source_label} · ${state.llmMeta.model}`
+        : (isEs ? "Skill + Teoría de Juegos" : "Skill + Game Theory");
+      const aiInsightHtml = `
+        <div class="advice-item info" style="margin-top:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
+            <span class="advice-tag" style="margin:0">${isEs ? "Nota del Coach" : "Coach Note"} · ${escapeHtml(aiMetaBadge)}</span>
+            <button class="btn btn-ghost btn-xs" id="btn-regen-turn-llm" type="button" ${aiBusy ? "disabled" : ""}>
+              ${aiBusy ? (isEs ? "Generando..." : "Generating...") : (isEs ? "Regenerar" : "Regenerate")}
+            </button>
+          </div>
+          <div class="advice-text">${
+            aiComment
+              ? formatStructuredMarkdownHtml(aiComment)
+              : escapeHtml(
+                  aiBusy
+                    ? (isEs ? "Liberando VRAM y generando nota táctica..." : "Releasing GPU cache and generating tactical note...")
+                    : (isEs ? "Pulsa Regenerar para crear una nota táctica concisa de este turno." : "Click Regenerate to create a concise tactical note for this turn.")
+                )
+          }</div>
+        </div>
+      `;
 
       tabHtml = `
         ${heroHtml}
         ${kpiStripHtml}
+        ${aiInsightHtml}
         <div class="subhead">${isEs ? `Top 3 líneas (${tMix.label} / ${tQre.label})` : `Top 3 lines (${tMix.label} / ${tQre.label})`}</div>
         <div class="top3-list">${top3Html}</div>
         <div class="coach-summary-footer">
           <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">${eqChips}</div>
           <div class="hud-bridge-row">
-            <button class="btn btn-ghost btn-xs" type="button" data-hud-bridge="prep">⚡ Prep</button>
-            <button class="btn btn-ghost btn-xs" type="button" data-hud-bridge="lead-lab">🎯 Leads</button>
+            <button class="btn btn-ghost btn-xs" type="button" data-hud-bridge="prep">Prep</button>
+            <button class="btn btn-ghost btn-xs" type="button" data-hud-bridge="lead-lab">Lead Lab</button>
             ${
               bulletCount > 0
                 ? `<button class="btn btn-ghost btn-xs" type="button" data-jump-coach-tab="details">${
@@ -2574,14 +4515,14 @@
           const rk = r.is_played && idx >= data.top_actions.length ? `#${act.rank}` : `#${idx + 1}`;
           const mixPct = Number(r.nash_pct || 0);
           const humPct = getLiveT1QrePct(r);
-          return `<tr class="${r.is_played ? "played-row" : ""}">
+          return `<tr class="${r.is_played ? "played-row" : ""}" data-qre-row-idx="${r.row_idx}">
             <td>${rk}</td>
             <td>${escapeHtml(r.desc)}</td>
             <td>${stPill}</td>
             <td class="num">${fmtScore(r.risk_ev)}</td>
             <td class="num">${fmtScore(r.cvar10)}</td>
             <td class="num"><span class="prob-mini-wrap"><span class="prob-mini-track"><span class="prob-mini-fill" style="width:${Math.min(100, mixPct).toFixed(0)}%"></span></span>${mixPct.toFixed(1)}%</span></td>
-            <td class="num"><span class="prob-mini-wrap"><span class="prob-mini-track"><span class="prob-mini-fill human" style="width:${Math.min(100, humPct).toFixed(0)}%"></span></span>${humPct.toFixed(1)}%</span></td>
+            <td class="num"><span class="prob-mini-wrap"><span class="prob-mini-track"><span class="prob-mini-fill human" style="width:${Math.min(100, humPct).toFixed(0)}%"></span></span><span class="qre-live-pct-txt">${humPct.toFixed(1)}%</span></span></td>
           </tr>`;
         })
         .join("");
@@ -2641,10 +4582,12 @@
             if (m.spa_boost) boosts.push(`SpA${m.spa_boost > 0 ? "+" : ""}${m.spa_boost}`);
             if (m.spd_boost) boosts.push(`SpD${m.spd_boost > 0 ? "+" : ""}${m.spd_boost}`);
             const bStr = boosts.length ? ` [${boosts.join(",")}]` : "";
-            const protTag = m.protect_prev ? " 🛡" : "";
-            const otsBadge = m.ots_verified
-              ? `<span class="ots-verified-chip" title="${isEs ? "Movimientos verificados desde OTS oficial del replay / paste" : "Moves verified from official replay |showteam| OTS / paste"}">OTS ✓</span>`
-              : "";
+            const protTag = m.protect_prev ? " [P]" : "";
+            const otsBadge = m.cts_inferred
+              ? `<span class="match-mode-badge cts" title="${isEs ? "Set CTS inferido / editado por ti (sin |showteam|)" : "Inferred / user-edited CTS set (no |showteam|)"}">CTS</span>`
+              : m.ots_verified
+                ? `<span class="ots-verified-chip" title="${isEs ? "Movimientos verificados desde OTS oficial del replay / paste" : "Moves verified from official replay |showteam| OTS / paste"}">OTS ${UI_ICONS.check}</span>`
+                : "";
             const movesLine =
               m.moves && m.moves.length
                 ? `<div class="board-mon-moves">${m.moves.map((mv) => `<span class="board-move-pill">${escapeHtml(mv)}</span>`).join("")}</div>`
@@ -2685,6 +4628,169 @@
         </div>
         ${koStrip}
       `;
+    } else if (state.activeCoachTab === "telemetry") {
+      const fid = data.turn_fidelity || {};
+      const ls = data.luck_vs_skill || {};
+      const tTags = data.telemetry_tags || [];
+      const teleSummary = (state.matchSummary && state.matchSummary.telemetry_analytics) || null;
+      const fidSummary = (state.matchSummary && state.matchSummary.turn_fidelity_summary) || (teleSummary && teleSummary.turn_fidelity_summary) || null;
+      const fidPct = fid.fidelity_score_pct != null ? Number(fid.fidelity_score_pct).toFixed(1) : "100.0";
+      const covPct = fid.rng_support_coverage_pct != null ? Number(fid.rng_support_coverage_pct).toFixed(1) : "100.0";
+      const koCalPct = fid.ko_fidelity_pct != null ? Number(fid.ko_fidelity_pct).toFixed(1) : "100.0";
+      const matchFidPct =
+        fidSummary && fidSummary.mean_fidelity_pct != null
+          ? `${Number(fidSummary.mean_fidelity_pct).toFixed(1)}%`
+          : `${fidPct}%`;
+
+      const slotRowsHtml = ((fid.slot_audits || []))
+        .map((s) => {
+          const badgeHtml = s.in_rng_support
+            ? `<span class="status-pill-sm ok">${isEs ? "EN SOPORTE RNG" : "IN RNG SUPPORT"}</span>`
+            : `<span class="status-pill-sm warn">${escapeHtml(s.discrepancy_tag || "[GAP]")}</span>`;
+          const sideTag = s.trainer_id === "trainer_1" ? "T1" : "T2";
+          return `<tr>
+            <td><strong>${sideTag}</strong> ${escapeHtml(s.species)}</td>
+            <td class="num">${Number(s.sim_hp_mean_pct).toFixed(1)}%</td>
+            <td class="num">[${Number(s.sim_hp_min_pct).toFixed(1)}%, ${Number(s.sim_hp_max_pct).toFixed(1)}%]</td>
+            <td class="num"><strong>${Number(s.obs_hp_pct).toFixed(1)}%</strong></td>
+            <td class="num">${Number(s.pit_quantile).toFixed(2)}</td>
+            <td>${badgeHtml}</td>
+          </tr>`;
+        })
+        .join("");
+
+      const tagsHtml = tTags
+        .map(
+          (tg) => `<li class="advice-item ${tg.severity === "critical" ? "bad" : tg.severity === "warning" ? "warn" : "info"}">
+            <div class="advice-tag">${escapeHtml(tg.tag)}</div>
+            <div class="advice-text">${escapeHtml(isEs ? tg.summary_es : tg.summary_en)}</div>
+          </li>`
+        )
+        .join("");
+
+      const hab = (teleSummary && teleSummary.habit_profile) || null;
+      const habHtml = hab
+        ? `<div class="kpi-strip" style="margin-top:6px">
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Disciplina IEDS" : "IEDS Discipline"}</div>
+              <div class="kpi-value">${Number(hab.ieds_discipline_pct).toFixed(0)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Soporte Nash" : "Nash Alignment"}</div>
+              <div class="kpi-value">${Number(hab.nash_support_hit_rate_pct).toFixed(0)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Tasa Protect" : "Protect Rate"}</div>
+              <div class="kpi-value">${Number(hab.protect_rate_pct).toFixed(0)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-name">${isEs ? "Tasa Rotación" : "Switch Rate"}</div>
+              <div class="kpi-value">${Number(hab.switch_rate_pct).toFixed(0)}%</div>
+            </div>
+          </div>`
+        : "";
+
+      const decDelta = Number(ls.decision_skill_delta || 0);
+      const oppGift = Number(ls.opponent_suboptimality_gain || 0);
+      const rngExp = Number(ls.rng_downside_exposure || 0);
+
+      tabHtml = `
+        <div class="subhead">${
+          isEs
+            ? `Fidelidad Tensor Core vs. Realidad — Turno ${data.turn}`
+            : `Tensor Core Reality Fidelity Score — Turn ${data.turn}`
+        }</div>
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Fidelidad Turno" : "Turn Fidelity"}</div>
+            <div class="kpi-value">${fidPct}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Cobertura 16-Rolls" : "16-Roll Support"}</div>
+            <div class="kpi-value">${covPct}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Calibración KO" : "KO Calibration"}</div>
+            <div class="kpi-value">${koCalPct}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Media Partida" : "Match Mean"}</div>
+            <div class="kpi-value">${matchFidPct}</div>
+          </div>
+        </div>
+        ${
+          slotRowsHtml
+            ? `<table class="data-table" style="margin-top:6px">
+                <thead>
+                  <tr>
+                    <th>Pokémon</th>
+                    <th class="num">${isEs ? "HP Sim Media" : "Sim Mean HP"}</th>
+                    <th class="num">${isEs ? "Rango RNG [Min, Max]" : "RNG Support [Min, Max]"}</th>
+                    <th class="num">${isEs ? "HP Real" : "Real HP"}</th>
+                    <th class="num">PIT q</th>
+                    <th>${isEs ? "Estado" : "Audit"}</th>
+                  </tr>
+                </thead>
+                <tbody>${slotRowsHtml}</tbody>
+              </table>`
+            : ""
+        }
+        <div class="subhead" style="margin-top:8px">${
+          isEs ? "Descomposición: Decisión vs. Regalo Rival vs. Varianza RNG" : "Skill vs. Opponent Gift vs. RNG Variance Split"
+        }</div>
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Costo Decisión" : "Decision Delta"}</div>
+            <div class="kpi-value">${decDelta >= 0 ? "+" : ""}${decDelta.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Error Rival" : "Opponent Gift"}</div>
+            <div class="kpi-value">${oppGift >= 0 ? "+" : ""}${oppGift.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Brecha CVaR_0.10" : "CVaR_0.10 Exposure"}</div>
+            <div class="kpi-value">${rngExp.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-name">${isEs ? "Piso CVaR_0.10" : "CVaR_0.10 Floor"}</div>
+            <div class="kpi-value">${fmtScore(act.cvar10)}</div>
+          </div>
+        </div>
+        ${habHtml}
+        ${
+          tagsHtml
+            ? `<div class="subhead" style="margin-top:8px">${
+                isEs ? "Etiquetas de Telemetría del Turno" : "Turn Telemetry Tags"
+              }</div><ul class="advice-list single-col">${tagsHtml}</ul>`
+            : ""
+        }
+        <div class="subhead" style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span>${isEs ? "Comentario Game-Theory LLM Local" : "Local LLM Game-Theoretic Commentary"}</span>
+          <button class="btn btn-ghost btn-xs" id="btn-generate-llm-comments" type="button">
+            ${isEs ? "Generar Comentarios LLM Local" : "Generate Local LLM Comments"}
+          </button>
+        </div>
+        <div class="muted-xs" id="llm-comment-status" style="margin-top:4px">${
+          state.llmMeta
+            ? escapeHtml(
+                isEs
+                  ? `Fuente: ${state.llmMeta.source_label} · Modelo: ${state.llmMeta.model}`
+                  : `Source: ${state.llmMeta.source_label} · Model: ${state.llmMeta.model}`
+              )
+            : escapeHtml(
+                isEs
+                  ? "Ejecución bajo demanda al liberar VRAM (Ollama 127.0.0.1:11434 o respaldo determinista)."
+                  : "On-demand after GPU solve frees VRAM (Ollama 127.0.0.1:11434 or deterministic fallback)."
+              )
+        }</div>
+        ${
+          state.llmCommentsByTurn[data.turn]
+            ? `<div class="advice-item info" style="margin-top:6px"><div class="advice-tag">[LOCAL_LLM]</div><div class="advice-text">${escapeHtml(
+                state.llmCommentsByTurn[data.turn]
+              )}</div></div>`
+            : ""
+        }
+      `;
     } else {
       const valLabel = getTermInfo("nash_value", "Turn Advantage", false).label;
       const oppHumLbl = isSci ? "QRE" : (isEs ? "Hum." : "Hum.");
@@ -2709,6 +4815,14 @@
     const body = $("coach-panel-body");
     body.innerHTML = tabHtml;
     body.scrollTop = 0;
+    const regenTurnBtn = $("btn-regen-turn-llm");
+    if (regenTurnBtn) {
+      regenTurnBtn.onclick = () => regenerateSingleTurnLlmComment(data.turn);
+    }
+    const llmBtn = $("btn-generate-llm-comments");
+    if (llmBtn) {
+      llmBtn.onclick = () => runAutoOrManualMatchLlmComments({ auto: false });
+    }
     body.querySelectorAll("circle[data-chart-turn]").forEach((el) => {
       el.addEventListener("click", () => selectTurn(parseInt(el.dataset.chartTurn, 10), true, false));
     });
@@ -2721,9 +4835,25 @@
         else if (el.dataset.hudBridge === "lead-lab") openLeadLabView();
       });
     });
-    bindQreBetaControl(body, () => {
-      renderTurnPanel(data);
-      if (state.leadLab.result) renderLeadLabPodium(state.leadLab.result);
+    bindQreBetaControl(body, (evOpts) => {
+      if (evOpts && evOpts.fromDrag && state.activeCoachTab === "matrix") {
+        // Update human QRE bars in-place during drag so the range slider DOM node is never destroyed mid-drag
+        const liveQ = getTurnLiveQre(data);
+        body.querySelectorAll("tr[data-qre-row-idx]").forEach((trEl) => {
+          const rIdx = parseInt(trEl.dataset.qreRowIdx, 10);
+          const pct =
+            liveQ && Number.isFinite(rIdx) && rIdx >= 0 && rIdx < liveQ.p.length
+              ? liveQ.p[rIdx] * 100.0
+              : 0.0;
+          const barEl = trEl.querySelector(".prob-mini-fill.human");
+          const txtEl = trEl.querySelector(".qre-live-pct-txt");
+          if (barEl) barEl.style.width = `${Math.min(100, pct).toFixed(0)}%`;
+          if (txtEl) txtEl.textContent = `${pct.toFixed(1)}%`;
+        });
+      } else {
+        renderTurnPanel(data);
+      }
+      if (state.leadLab.result) renderLeadLabPodium(state.leadLab.result, { preserveBetaBar: true });
     });
     syncCoachPanelHeight();
   }
@@ -2747,8 +4877,9 @@
 
     const numMc = parseInt($("setup-k-select").value || "128", 10);
     const twoPly = $("chk-two-ply") && $("chk-two-ply").checked ? 1 : 0;
+    const forceFlag = forceRecompute ? "&force=1" : "";
     $("coach-panel-title").textContent = `${state.lang === "es" ? "Calculando Turno" : "Computing Turn"} ${clamped}...`;
-    const res = await fetch(`/api/analyze/turn?turn=${clamped}&num_mc=${numMc}&two_ply=${twoPly}`);
+    const res = await fetch(`/api/analyze/turn?turn=${clamped}&num_mc=${numMc}&two_ply=${twoPly}${forceFlag}`);
     const data = await res.json();
     if (!data.error) {
       state.turnResults[clamped] = data;
@@ -2884,7 +5015,7 @@
     return cmp !== 0 ? cmp : a.num - b.num;
   }
 
-  // Multi-File Drag & Drop + File Input + Append Mode (1 to 3 Showdown Replays: Bo1 or Bo3)
+  // Drag & Drop + File Input (Native 1-game Bo1 CTS vs. 1–3 game Bo3 OTS)
   async function readUploadedFiles(fileList, appendMode) {
     const arr = Array.from(fileList || []);
     arr.sort((a, b) => compareReplayFilenames(a.name, b.name));
@@ -2893,6 +5024,12 @@
       newItems.push({ filename: f.name, raw_input: await f.text() });
     }
     if (!newItems.length) return;
+
+    // Native Bo1 CTS strictly loads 1 replay via `/api/bo1/preview` (never appends into a Bo3 queue!)
+    if (state.coachMatchMode === "bo1_cts" && !appendMode && newItems.length === 1) {
+      await handleBo1ReplayInput(newItems[0].raw_input, newItems[0].filename, false, null);
+      return;
+    }
 
     let combined = appendMode && state.rawReplayText !== "__SAMPLE__" ? [...state.bo3Replays] : [];
     const seenTexts = new Set(combined.map((it) => (it.raw_input || "").trim()));
@@ -2904,6 +5041,7 @@
       combined.push(it);
     }
     if (combined.length) {
+      if (combined.length > 1) setCoachMatchMode("bo3_ots", true);
       const pov = appendMode && $("setup-pov-select") ? $("setup-pov-select").value || null : null;
       await handleBo3ReplayFiles(combined, false, pov);
     }
@@ -2951,6 +5089,11 @@
   $("btn-parse-raw-replay").onclick = async () => {
     const rawText = ($("raw-replay-textarea") && $("raw-replay-textarea").value) || "";
     if (!rawText.trim()) return;
+    if (state.coachMatchMode === "bo1_cts") {
+      $("raw-replay-textarea").value = "";
+      await handleBo1ReplayInput(rawText, "Bo1 Paste", false, null);
+      return;
+    }
     const trimmed = rawText.trim();
     if (state.bo3Replays.length > 0 && state.bo3Replays.length < 3 && state.rawReplayText !== "__SAMPLE__") {
       const exists = state.bo3Replays.some((it) => (it.raw_input || "").trim() === trimmed);
@@ -2963,15 +5106,24 @@
         return;
       }
     }
+    $("raw-replay-textarea").value = "";
     await handleReplayInput(rawText, false, null);
   };
 
   $("btn-load-sample").onclick = () => {
-    handleBo3ReplayFiles([], true, "treces_gc");
+    if (state.coachMatchMode === "bo1_cts") {
+      handleBo1ReplayInput("", "Sample", true, "treces_gc");
+    } else {
+      handleBo3ReplayFiles([], true, "treces_gc");
+    }
   };
 
   $("setup-pov-select").onchange = (e) => {
-    if (state.bo3Replays.length) {
+    if (state.coachMatchMode === "bo1_cts") {
+      const rawTxt = (state.bo1Replay && state.bo1Replay.raw_input) || state.rawReplayText;
+      const isSmp = state.rawReplayText === "__SAMPLE__" && !(state.bo1Replay && state.bo1Replay.raw_input);
+      handleBo1ReplayInput(isSmp ? "" : rawTxt, (state.bo1Replay && state.bo1Replay.filename) || "Bo1 Replay", isSmp, e.target.value);
+    } else if (state.bo3Replays.length) {
       handleBo3ReplayFiles(state.bo3Replays, false, e.target.value);
     } else {
       handleReplayInput(
@@ -2982,7 +5134,154 @@
     }
   };
 
-  // Ephemeral Clamped 66-SP Workbench Actions (Auto-Fill & Optional Save to DuckDB Library)
+  // 2-Flow Mode Switcher (Bo1 Closed Sheet vs Bo3 Open Sheet) & Opponent CTS Builder
+  if ($("btn-setup-mode-bo1")) {
+    $("btn-setup-mode-bo1").onclick = () => setCoachMatchMode("bo1_cts", false);
+  }
+  if ($("btn-setup-mode-bo3")) {
+    $("btn-setup-mode-bo3").onclick = () => setCoachMatchMode("bo3_ots", false);
+  }
+  if ($("btn-t2-cts-visual-toggle")) {
+    $("btn-t2-cts-visual-toggle").onclick = async () => {
+      await ensureCatalogOptionsLoaded(false);
+      state.t2CtsVisualEdit = !state.t2CtsVisualEdit;
+      renderClampedSpPanel();
+    };
+  }
+  if ($("btn-t2-reclamp-cts")) {
+    $("btn-t2-reclamp-cts").onclick = async () => {
+      if (!state.t2Inference || !state.t2Inference.pokemon) return;
+      if (state.coachMatchMode === "bo1_cts") {
+        await runBo1OpponentCtsInfer(buildCtsSheetPayload(), null);
+      } else {
+        await runBo3OpponentInference(buildCurrentT2InferredPaste());
+      }
+    };
+  }
+  if ($("btn-t2-cts-clear")) {
+    $("btn-t2-cts-clear").onclick = () => {
+      state.t2Inference = null;
+      state.t2UserSpreads = {};
+      state.t2CtsDirty = false;
+      state.selectedRosterId.t2 = null;
+      state.t2Validation = null;
+      if ($("t2-paste-input")) $("t2-paste-input").value = "";
+      renderClampedSpPanel();
+      renderSavedTeamsList("t2");
+      renderOtsMonGrid("t2-ots-mon-grid", "t2-sp-status", null);
+      updateLaunchReadiness();
+    };
+  }
+  if ($("btn-t2-cts-add-mon")) {
+    $("btn-t2-cts-add-mon").onclick = async () => {
+      if (!state.t2Inference || !state.t2Inference.pokemon) return;
+      if (state.t2Inference.pokemon.length >= 6) return;
+      const inp = $("t2-cts-add-species");
+      const rawName = (inp && inp.value.trim()) || "";
+      if (!rawName) return;
+      const isEs = state.lang === "es";
+      const cat = await ensureCatalogOptionsLoaded(false);
+      const spEntry =
+        (cat &&
+          cat.species &&
+          cat.species.find((s) => !s.is_mega_forme && s.name.toLowerCase() === rawName.toLowerCase())) ||
+        null;
+      if (!spEntry) {
+        $("setup-status-msg").textContent = isEs
+          ? `Especie "${rawName}" no es legal como forma base en la regulación activa (elige una sugerencia del catálogo DuckDB).`
+          : `Species "${rawName}" is not a legal base species in the active regulation (select from DuckDB suggestions).`;
+        return;
+      }
+      const canonName = spEntry.name;
+      if (state.t2Inference.pokemon.some((m) => m.base_species.toLowerCase() === canonName.toLowerCase())) {
+        if (inp) inp.value = "";
+        return;
+      }
+      const bs = spEntry.base_stats || { hp: 80, atk: 85, def: 80, spa: 85, spd: 80, spe: 85 };
+      const isSpecial = Number(bs.spa || 80) > Number(bs.atk || 80);
+      const defSpread = isSpecial
+        ? { hp: 1, atk: 0, def: 0, spa: 32, spd: 1, spe: 32 }
+        : { hp: 1, atk: 32, def: 0, spa: 0, spd: 1, spe: 32 };
+      const openBounds = {};
+      STAT_KEYS.forEach((k) => {
+        openBounds[k] = { min_sp: 0, max_sp: 32, locked: false, status: "unobserved", evidence: [] };
+      });
+      // Hydrate legal moves from DuckDB learnset instead of bare ["Protect"]
+      const spKey = canonName.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const learnset = (cat && cat.learnsets && cat.learnsets[spKey]) || [];
+      const preferredOrder = ["Protect", "Fake Out", "Tailwind", "Trick Room", "Helping Hand", "Icy Wind", "Spore", "Follow Me", "Rage Powder"];
+      const pickedMoves = [];
+      preferredOrder.forEach((pm) => {
+        if (pickedMoves.length < 4 && learnset.includes(pm)) pickedMoves.push(pm);
+      });
+      learnset.forEach((lm) => {
+        if (pickedMoves.length < 4 && !pickedMoves.includes(lm)) pickedMoves.push(lm);
+      });
+      if (!pickedMoves.length) pickedMoves.push("Protect");
+      const mvTypeLookup = {};
+      ((cat && cat.moves) || []).forEach((mv) => { mvTypeLookup[mv.name.toLowerCase()] = mv.type; });
+
+      state.t2Inference.pokemon.push({
+        base_species: canonName,
+        item: spEntry.required_item || "",
+        item_source: "user",
+        ability: (spEntry.abilities && spEntry.abilities[0]) || "",
+        ability_source: "user",
+        nature: isSpecial ? "Timid" : "Jolly",
+        moves: pickedMoves,
+        move_details: pickedMoves.map((mv) => ({
+          name: mv,
+          type: mvTypeLookup[mv.toLowerCase()] || "Normal",
+          source: "user",
+          revealed: false,
+        })),
+        base_stats: bs,
+        bounds: openBounds,
+        default_spread: defSpread,
+        active_spread: Object.assign({}, defSpread),
+        sprite_url: spEntry.sprite_url || null,
+        item_sprite_url: null,
+        revealed_clues: { brought: false, item_revealed: false, ability_revealed: false, revealed_moves: [] },
+        _manualAdded: true,
+        _itemUserEdited: true,
+        _abilityUserEdited: true,
+      });
+      state.t2UserSpreads[canonName] = Object.assign({}, defSpread);
+      state.t2CtsDirty = true;
+      state.t2CtsVisualEdit = true;
+      if (inp) inp.value = "";
+      renderClampedSpPanel();
+      updateLaunchReadiness();
+    };
+  }
+
+  // Ephemeral Clamped 66-SP Workbench Actions (Sliders Toggle, Visual Edit, Auto-Fill & Save to DuckDB)
+  if ($("btn-t2-toggle-sliders")) {
+    $("btn-t2-toggle-sliders").onclick = () => {
+      state.t2AllSlidersExpanded = !state.t2AllSlidersExpanded;
+      state.t2ExpandedSliders = {};
+      if (state.t2AllSlidersExpanded && state.t2Inference && state.t2Inference.pokemon) {
+        state.t2Inference.pokemon.forEach((m) => {
+          state.t2ExpandedSliders[m.base_species] = true;
+        });
+      }
+      renderClampedSpPanel();
+    };
+  }
+
+  if ($("btn-t2-edit-inferred")) {
+    $("btn-t2-edit-inferred").onclick = () => {
+      const dr = $("t2-paste-drawer");
+      if (!dr) return;
+      const opening = dr.style.display === "none";
+      if (opening && state.t2Inference && state.t2Inference.pokemon) {
+        $("t2-paste-input").value = buildCurrentT2InferredPaste();
+      }
+      dr.style.display = opening ? "block" : "none";
+      if (opening && $("t2-paste-input")) $("t2-paste-input").focus();
+    };
+  }
+
   if ($("btn-t2-autofill-all")) {
     $("btn-t2-autofill-all").onclick = () => {
       if (!state.t2Inference || !state.t2Inference.pokemon) return;
@@ -3007,21 +5306,8 @@
       );
       if (!displayName || !displayName.trim()) return;
 
-      // Build finalized paste from current clamped slider values
-      const blocks = state.t2Inference.pokemon.map((m) => {
-        const sp = state.t2UserSpreads[m.base_species] || m.default_spread;
-        const header = m.item ? `${m.base_species} @ ${m.item}` : m.base_species;
-        const spParts = STAT_KEYS.filter((k) => Number(sp[k] || 0) > 0).map(
-          (k) => `${sp[k]} ${STAT_LABELS[k]}`
-        );
-        const lines = [header, `Ability: ${m.ability || "None"}`, "Level: 50"];
-        if (spParts.length) lines.push(`EVs: ${spParts.join(" / ")}`);
-        lines.push(`${m.nature || "Serious"} Nature`);
-        (m.moves || []).slice(0, 4).forEach((mv) => lines.push(`- ${mv}`));
-        return lines.join("\n");
-      });
-      const pasteText = blocks.join("\n\n");
-      const rosterId = `${normStr(oppName) || "opp"}_${Date.now().toString(36)}`;
+      const pasteText = buildCurrentT2InferredPaste();
+      const rosterId = `rival_${normalizeTeamFolderSlug(oppName) || "opp"}_${Date.now().toString(36)}`;
       const res = await fetch("/api/rosters", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3030,6 +5316,9 @@
           display_name: displayName.trim(),
           trainer_hint: oppName,
           paste_text: pasteText,
+          team_scope: "rival",
+          source_type: "showdown_ladder",
+          regulation: state.activeRegulation === "reg_mc" ? "Reg M-C" : "Reg M-D",
         }),
       });
       const d = await res.json();
@@ -3064,6 +5353,7 @@
     }
     try {
       const pov = $("setup-pov-select") ? $("setup-pov-select").value || null : null;
+      const rawNicks = ($("setup-my-nicknames") && $("setup-my-nicknames").value.trim()) || "";
       const res = await fetch("/api/rosters/infer-from-replay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3071,6 +5361,7 @@
           raw_input: state.rawReplayText === "__SAMPLE__" ? "" : state.rawReplayText,
           use_sample: state.rawReplayText === "__SAMPLE__",
           pov_trainer: pov,
+          my_nicknames: state.rawReplayText === "__SAMPLE__" ? "treces_gc" : rawNicks,
           side: side,
         }),
       });
@@ -3115,15 +5406,43 @@
       dr.style.display = dr.style.display === "none" ? "block" : "none";
     };
 
-    $(`btn-${side}-validate`).onclick = () => {
-      state.selectedRosterId[side] = null;
+    $(`btn-${side}-validate`).onclick = async () => {
+      const pasteVal = $(`${side}-paste-input`).value;
+      const saveChk = $(`${side}-save-db-check`);
+      const saveNameEl = $(`${side}-save-name`);
+      if (saveChk && saveChk.checked && pasteVal && pasteVal.trim()) {
+        const dName = (saveNameEl && saveNameEl.value.trim()) || (side === "t1" ? "My 66-SP Team" : "Rival Sheet");
+        const rid = `${side === "t1" ? "own" : "rival"}_${normalizeTeamFolderSlug(dName) || "team"}_${Date.now().toString(36)}`;
+        const saveRes = await fetch("/api/rosters", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            roster_id: rid,
+            display_name: dName,
+            paste_text: pasteVal,
+            team_scope: side === "t1" ? "own" : "rival",
+            regulation: state.activeRegulation === "reg_mc" ? "Reg M-C" : "Reg M-D",
+          }),
+        });
+        const sd = await saveRes.json();
+        if (sd && sd.rosters && state.app) {
+          state.app.rosters = sd.rosters;
+          state.selectedRosterId[side] = rid;
+          saveChk.checked = false;
+          populatePrepRosterSelect();
+          populateLeadLabRosterSelects();
+        }
+      } else {
+        state.selectedRosterId[side] = null;
+      }
       renderSavedTeamsList(side);
-      validateAndRenderSide(side, $(`${side}-paste-input`).value);
+      await validateAndRenderSide(side, pasteVal);
     };
 
     $(`${side}-paste-input`).addEventListener("input", () => {
       state.selectedRosterId[side] = null;
       renderSavedTeamsList(side);
+      if (side === "t1") updateLaunchReadiness();
     });
   });
 
@@ -3169,7 +5488,9 @@
   $("btn-recompute-turn").onclick = () => selectTurn(state.currentTurn, false, true);
 
   $("btn-export-telemetry").onclick = async () => {
-    const tf = $("telemetry-team-select").value || "char_y_v4";
+    const tf =
+      ($("telemetry-team-select") && $("telemetry-team-select").value) ||
+      normalizeTeamFolderSlug(state.selectedRosterId.t1 || state.activeTeamRosterId || "default_team");
     const res = await fetch("/api/telemetry/export", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3182,6 +5503,9 @@
     });
     const d = await res.json();
     if (d.ok) {
+      if (state.app && Array.isArray(state.app.telemetry_teams) && !state.app.telemetry_teams.includes(tf)) {
+        state.app.telemetry_teams.push(tf);
+      }
       $("stream-status").textContent =
         state.lang === "es"
           ? `CSV guardado (${d.turns_written}t)`
@@ -3235,13 +5559,13 @@
           },
           {
             n: 2,
-            t: "Audita tus partidas en Bo3 Coach",
-            d: "Abre 🧠 Bo3 Replay Coach, carga 1 a 3 replays (o la partida de ejemplo) y ejecuta el Tensor Core para calcular Nash Regret, insignias (!! / ! / ?! / ? / ??) y eventos RNG.",
+            t: "Audita tus partidas en Replay Coach",
+            d: "Abre Replay Coach, carga 1 a 3 replays (o la partida de ejemplo) y ejecuta el Tensor Core para calcular Nash Regret, insignias (!! / ! / ?! / ? / ??) y eventos RNG.",
           },
           {
             n: 3,
-            t: "Pulsa 'Exportar CSV' en el Paso 3",
-            d: "En la barra superior del Paso 3 elige tu carpeta de equipo y haz click en 'Exportar CSV'. Cada partida se deduplica por match_id y actualiza tus gráficas al instante.",
+            t: "Pulsa 'Sincronizar CSV' en el Paso 3",
+            d: "En la barra superior del Paso 3 elige tu carpeta de equipo y haz click en 'Sincronizar CSV'. Cada partida se deduplica por match_id y actualiza tus gráficas al instante.",
           },
         ]
       : [
@@ -3252,8 +5576,8 @@
           },
           {
             n: 2,
-            t: "Audit replays in Bo3 Coach",
-            d: "Open 🧠 Bo3 Replay Coach, load 1–3 Showdown replays (or the built-in Sample Match), and run the Tensor Core to grade turns with Nash Regret, badges (!! / ! / ?! / ? / ??), and RNG flags.",
+            t: "Audit replays in Replay Coach",
+            d: "Open Replay Coach, load 1–3 Showdown replays (or the built-in Sample Match), and run the Tensor Core to grade turns with Nash Regret, badges (!! / ! / ?! / ? / ??), and RNG flags.",
           },
           {
             n: 3,
@@ -3308,8 +5632,8 @@
         msgEl.style.display = "block";
         msgEl.textContent = d.created
           ? (isEs
-              ? `Carpeta '${d.team_folder}' creada en ${d.csv_path}. ¡Ahora audita una partida en Bo3 Coach y pulsa 'Exportar CSV'!`
-              : `Folder '${d.team_folder}' created at ${d.csv_path}. Now audit a replay in Bo3 Coach and click 'Export CSV'!`)
+              ? `Carpeta '${d.team_folder}' creada en ${d.csv_path}. ¡Ahora audita una partida en Replay Coach y pulsa 'Sincronizar CSV'!`
+              : `Folder '${d.team_folder}' created at ${d.csv_path}. Now audit a replay in Replay Coach and click 'Export CSV'!`)
           : (isEs
               ? `La carpeta '${d.team_folder}' ya existía (${d.csv_path}).`
               : `Folder '${d.team_folder}' already exists (${d.csv_path}).`);
@@ -3323,6 +5647,60 @@
     }
   }
 
+  function renderAnalyticsTeamDbStripHtml(entries, activeTeam, isEs) {
+    if (!entries || !entries.length) return "";
+    const cardsHtml = entries
+      .map((e) => {
+        const isActive = activeTeam === e.team_folder;
+        const turnsCnt = Math.max(Number(e.csv_rows || 0), Number(e.db_turns || 0));
+        const spritesHtml = (e.species_sprites || [])
+          .slice(0, 6)
+          .map((sp) => (sp.sprite_url ? `<img src="${escapeHtml(sp.sprite_url)}" alt="${escapeHtml(sp.species)}" title="${escapeHtml(sp.species)}" loading="lazy" />` : ""))
+          .join("");
+        const statusPill = e.csv_exists
+          ? `<span class="csv-pill-ok" title="${escapeHtml(e.csv_path)}">CSV · ${turnsCnt} ${isEs ? "turnos" : "turns"}</span>`
+          : `<span class="csv-pill-none" title="${escapeHtml(e.csv_path)}">${isEs ? "Sin CSV" : "No CSV yet"}</span>`;
+        const actionBtn = e.csv_exists
+          ? `<button class="btn ${isActive ? "btn-greatball" : "btn-ghost"} btn-xs" type="button" data-an-select-team="${escapeHtml(e.team_folder)}">${isActive ? `${UI_ICONS.check} ${isEs ? "Activo" : "Active"}` : (isEs ? "Ver Analítica" : "View Stats")}</button>`
+          : `<button class="btn btn-emerald btn-xs" type="button" data-an-create-csv="${escapeHtml(e.team_folder)}">${isEs ? "+ Crear CSV" : "+ Create CSV"}</button>`;
+        return `<div class="analytics-teamdb-card ${isActive ? "active" : ""}">
+          <div class="analytics-teamdb-top">
+            <span class="analytics-teamdb-name" title="${escapeHtml(e.display_name)}">${escapeHtml(e.display_name)}</span>
+            <span class="tag-neutral" style="font-size:10px">${escapeHtml(e.regulation || "Reg M-D")}</span>
+          </div>
+          <div class="analytics-teamdb-sprites">${spritesHtml}</div>
+          <div class="analytics-teamdb-foot">
+            ${statusPill}
+            ${actionBtn}
+          </div>
+        </div>`;
+      })
+      .join("");
+    return `<div class="analytics-teamdb-panel">
+      <div class="analytics-teamdb-head">
+        <strong style="font-size:12px">${isEs ? "Conexión Equipos DB ↔ CSV de Telemetría por Equipo" : "Team DB ↔ Per-Team Telemetry CSV Sync"}</strong>
+        <span class="muted-xs">${isEs ? "Solo se crea CSV al analizar una partida (Bo1/Bo3) o cuando pulsas + Crear CSV" : "CSVs are created when you analyze a Bo1/Bo3 match or click + Create CSV"}</span>
+      </div>
+      <div class="analytics-teamdb-grid">${cardsHtml}</div>
+    </div>`;
+  }
+
+  function wireAnalyticsTeamDbHandlers(container) {
+    if (!container) return;
+    container.querySelectorAll("[data-an-create-csv]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tf = btn.dataset.anCreateCsv;
+        if (tf) createTelemetryTeamFolder(tf);
+      });
+    });
+    container.querySelectorAll("[data-an-select-team]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tf = btn.dataset.anSelectTeam;
+        if (tf) loadAndRenderAnalytics(tf);
+      });
+    });
+  }
+
   async function loadAndRenderAnalytics(teamOverride) {
     const isEs = state.lang === "es";
     const sel = $("analytics-team-select");
@@ -3332,7 +5710,14 @@
     body.innerHTML = `<div class="muted-sm">${isEs ? "Cargando sesiones..." : "Loading session analytics..."}</div>`;
 
     const reqTeam = teamOverride || (sel && sel.value) || "all";
-    const res = await fetch(`/api/telemetry/summary?team=${encodeURIComponent(reqTeam)}`);
+    const modeFilter = state.analyticsModeFilter || "all";
+    ["all", "bo1_cts", "bo3_ots"].forEach((mk) => {
+      const btnId = mk === "all" ? "btn-an-mode-all" : mk === "bo1_cts" ? "btn-an-mode-bo1" : "btn-an-mode-bo3";
+      if ($(btnId)) $(btnId).classList.toggle("active", modeFilter === mk);
+    });
+    const res = await fetch(
+      `/api/telemetry/summary?team=${encodeURIComponent(reqTeam)}&mode=${encodeURIComponent(modeFilter)}`
+    );
     const d = await res.json();
     if (!d.ok) {
       body.innerHTML = `<div class="muted-sm">Error: ${escapeHtml(d.error || "Unknown")}</div>`;
@@ -3340,50 +5725,70 @@
     }
 
     const teams = d.teams || [];
+    const teamDbEntries = d.team_db_entries || [];
+    const displayBySlug = {};
+    teamDbEntries.forEach((e) => { displayBySlug[e.team_folder] = e.display_name; });
     if (state.app) state.app.telemetry_teams = teams;
     if (sel) {
+      const activeSet = new Set(teams);
+      const activeOpts = teams
+        .map((tf) => {
+          const disp = displayBySlug[tf] ? `${displayBySlug[tf]} (${tf})` : tf;
+          return `<option value="${escapeHtml(tf)}">${escapeHtml(disp)}</option>`;
+        })
+        .join("");
+      const uninitOpts = teamDbEntries
+        .filter((e) => !activeSet.has(e.team_folder))
+        .map((e) => `<option value="${escapeHtml(e.team_folder)}">${escapeHtml(e.display_name)} (${isEs ? "sin CSV" : "no CSV"})</option>`)
+        .join("");
       sel.innerHTML =
         `<option value="all">${isEs ? "Todos los equipos" : "All teams"}</option>` +
-        teams.map((tf) => `<option value="${escapeHtml(tf)}">${escapeHtml(tf)}</option>`).join("");
-      sel.value = teams.includes(d.team_folder) ? d.team_folder : "all";
+        (activeOpts ? `<optgroup label="${isEs ? "CSVs Activos" : "Active CSVs"}">${activeOpts}</optgroup>` : "") +
+        (uninitOpts ? `<optgroup label="${isEs ? "Equipos DB (Sin CSV)" : "Team DB (No CSV yet)"}">${uninitOpts}</optgroup>` : "");
+      const allAllowed = new Set(["all", ...teams, ...teamDbEntries.map((e) => e.team_folder)]);
+      sel.value = allAllowed.has(d.team_folder) ? d.team_folder : "all";
     }
+
+    const teamDbStripHtml = renderAnalyticsTeamDbStripHtml(teamDbEntries, d.team_folder, isEs);
+    const selEntry = teamDbEntries.find((e) => e.team_folder === d.team_folder);
 
     if (!d.total_matches) {
       if (guidePanel) guidePanel.style.display = "block";
       const hasFolders = teams.length > 0;
-      const folderHint = hasFolders
+      const folderHint = selEntry && !selEntry.csv_exists
         ? (isEs
-            ? `Tienes ${teams.length} carpeta(s) lista(s) (${teams.join(", ")}), pero todavía sin partidas exportadas.`
-            : `You have ${teams.length} folder(s) ready (${teams.join(", ")}), with 0 exported matches so far.`)
-        : (isEs
-            ? "Todavía no existe ninguna carpeta en data/telemetry/. Crea tu primera carpeta de equipo aquí abajo en 1 click:"
-            : "No folders exist in data/telemetry/ yet. Create your first team folder below in 1 click:");
+            ? `El equipo "${selEntry.display_name}" aún no tiene CSV en ${selEntry.csv_path}. Se creará automáticamente al analizar una partida (Bo1 CTS o Bo3 OTS) con este equipo, o puedes crearlo ahora.`
+            : `Team "${selEntry.display_name}" has no CSV at ${selEntry.csv_path} yet. It will be auto-created when you analyze a Bo1 CTS or Bo3 OTS match with this team, or you can create it now.`)
+        : hasFolders
+          ? (isEs
+              ? `Tienes ${teams.length} CSV(s) de equipo listo(s) (${teams.join(", ")}), todavía sin partidas registradas en este filtro.`
+              : `You have ${teams.length} per-team CSV(s) ready (${teams.join(", ")}), with 0 matches logged under this filter yet.`)
+          : (isEs
+              ? "Todavía no existe ningún CSV en data/telemetry/. Crea el CSV de cualquiera de tus Equipos DB arriba o analiza tu primera partida en Replay Coach."
+              : "No per-team CSVs exist in data/telemetry/ yet. Click + Create CSV on any Team DB roster above or analyze a Bo1 / Bo3 match.");
 
-      body.innerHTML = `<div class="analytics-empty-hero">
+      body.innerHTML = `${teamDbStripHtml}<div class="analytics-empty-hero">
         <div class="analytics-empty-title">${
-          hasFolders
-            ? (isEs ? "Aún no hay partidas exportadas en esta carpeta" : "No exported matches in this folder yet")
-            : (isEs ? "Empieza tu Diario de Telemetría VGC" : "Start Your Local VGC Telemetry Log")
+          selEntry && !selEntry.csv_exists
+            ? (isEs ? `Sin CSV para ${escapeHtml(selEntry.display_name)}` : `No CSV Yet for ${escapeHtml(selEntry.display_name)}`)
+            : hasFolders
+              ? (isEs ? "Aún no hay partidas registradas aquí" : "No analyzed matches here yet")
+              : (isEs ? "Empieza tu Telemetría VGC por Equipo" : "Start Per-Team VGC Telemetry")
         }</div>
-        <div class="muted-sm" style="max-width:620px">${escapeHtml(folderHint)}</div>
-        ${
-          !hasFolders
-            ? `<div class="analytics-empty-create">
-                <input type="text" id="analytics-empty-folder-input" class="analytics-folder-input" placeholder="${isEs ? "Ej. mi_equipo_reg_mc" : "e.g. my_reg_mc_team"}" />
-                <button class="btn btn-emerald" id="btn-analytics-empty-create" type="button">${isEs ? "+ Crear mi primera carpeta" : "+ Create First Team Folder"}</button>
-              </div>`
-            : ""
-        }
-        <div class="btn-row" style="margin-top:6px">
-          <button class="btn btn-greatball" id="btn-analytics-empty-bo3" type="button">${isEs ? "🧠 Ir a Bo3 Replay Coach →" : "🧠 Open Bo3 Replay Coach →"}</button>
+        <div class="muted-sm" style="max-width:640px">${escapeHtml(folderHint)}</div>
+        <div class="btn-row" style="margin-top:8px">
+          ${
+            selEntry && !selEntry.csv_exists
+              ? `<button class="btn btn-emerald" id="btn-analytics-empty-create-selected" type="button">${isEs ? `+ Crear CSV para ${escapeHtml(selEntry.display_name)}` : `+ Create CSV for ${escapeHtml(selEntry.display_name)}`}</button>`
+              : ""
+          }
+          <button class="btn btn-greatball" id="btn-analytics-empty-bo3" type="button">${isEs ? "Ir a Replay Coach →" : "Open Replay Coach →"}</button>
         </div>
       </div>`;
 
-      if ($("btn-analytics-empty-create")) {
-        $("btn-analytics-empty-create").onclick = () => {
-          const v = ($("analytics-empty-folder-input") && $("analytics-empty-folder-input").value) || "my_reg_mc_team";
-          createTelemetryTeamFolder(v);
-        };
+      wireAnalyticsTeamDbHandlers(body);
+      if ($("btn-analytics-empty-create-selected") && selEntry) {
+        $("btn-analytics-empty-create-selected").onclick = () => createTelemetryTeamFolder(selEntry.team_folder);
       }
       if ($("btn-analytics-empty-bo3")) {
         $("btn-analytics-empty-bo3").onclick = () => openBo3CoachView();
@@ -3394,9 +5799,9 @@
     const mp = d.mistakes_by_phase || {};
     const maxPhase = Math.max(1, mp.lead || 0, mp.midgame || 0, mp.endgame || 0);
     const phaseRows = [
-      { lbl: isEs ? "Turn 1 (Lead)" : "Turn 1 (Lead)", val: mp.lead || 0 },
-      { lbl: isEs ? "Mid-Game (T2–T4)" : "Mid-Game (T2–T4)", val: mp.midgame || 0 },
-      { lbl: isEs ? "Endgame (T5+)" : "Endgame (T5+)", val: mp.endgame || 0 },
+      { lbl: isEs ? "Apertura (T1)" : "Turn 1 (Lead)", val: mp.lead || 0 },
+      { lbl: isEs ? "Medio Juego (T2–T4)" : "Mid-Game (T2–T4)", val: mp.midgame || 0 },
+      { lbl: isEs ? "Cierre (T5+)" : "Endgame (T5+)", val: mp.endgame || 0 },
     ]
       .map(
         (r) => `<div class="phase-bar-row">
@@ -3418,22 +5823,77 @@
       .join("");
 
     const matchRows = (d.matches || [])
-      .slice(0, 25)
-      .map((m) => {
+      .slice(0, 30)
+      .map((m, idx) => {
         const resCls = m.is_win ? "win" : (m.winner && m.winner !== "Unknown" ? "loss" : "unk");
         const resTxt = m.is_win ? "WIN" : (m.winner && m.winner !== "Unknown" ? "LOSS" : "—");
-        return `<tr>
+        const regBadge = (m.regulation || "reg_md") === "reg_mc" ? "M-C" : "M-D";
+        const aiCnt = Number(m.ai_commented_turns || 0);
+        const totT = Number(m.turns || 0);
+        const selObj = state.selectedAnalyticsMatch;
+        const isSel =
+          selObj &&
+          selObj.match_id === m.match_id &&
+          Number(selObj.game_number || 1) === Number(m.game_number || 1) &&
+          selObj.team_folder === m.team_folder;
+        const modeBadge =
+          m.match_mode === "bo1_cts"
+            ? `<span class="match-mode-badge cts">BO1 CTS</span>`
+            : `<span class="match-mode-badge ots">BO3 OTS</span>`;
+        return `<tr class="analytics-match-row ${isSel ? "selected" : ""}" data-match-idx="${idx}">
           <td class="muted-xs">${escapeHtml((m.timestamp || "").slice(0, 16))}</td>
-          <td>${escapeHtml(m.trainer_1)} vs. <strong>${escapeHtml(m.trainer_2)}</strong></td>
+          <td>
+            <div>${modeBadge}<strong>${escapeHtml(m.trainer_1)}</strong> vs. <strong>${escapeHtml(m.trainer_2)}</strong></div>
+            <div class="muted-xs">G${Number(m.game_number || 1)} · ${escapeHtml(regBadge)} · ${escapeHtml(m.team_folder || "default")}${m.lead_pair ? ` · ${escapeHtml(m.lead_pair)}` : ""}</div>
+          </td>
           <td><span class="result-pill ${resCls}">${resTxt}</span></td>
-          <td class="num">${m.turns}</td>
+          <td class="num">${totT}</td>
           <td class="num">${m.accuracy_pct != null ? `${m.accuracy_pct.toFixed(1)}%` : "—"}</td>
+          <td class="num">${m.avg_regret != null ? Number(m.avg_regret).toFixed(2) : "—"}</td>
           <td class="num">${m.variance_events}</td>
+          <td class="num"><span class="tag-neutral">${aiCnt}/${totT} AI</span></td>
         </tr>`;
       })
       .join("");
 
+    const exportCsvBtn = $("btn-analytics-export-csv");
+    if (exportCsvBtn) {
+      exportCsvBtn.href = `/api/telemetry/export-csv?team=${encodeURIComponent(reqTeam)}`;
+    }
+
+    const worstPhaseKey =
+      (mp.lead || 0) >= (mp.midgame || 0) && (mp.lead || 0) >= (mp.endgame || 0)
+        ? "lead"
+        : (mp.midgame || 0) >= (mp.endgame || 0)
+          ? "midgame"
+          : "endgame";
+    const worstPhaseCount = Number(mp[worstPhaseKey] || 0);
+    const coachCtaHtml =
+      worstPhaseCount > 0
+        ? `<div class="analytics-coach-cta">
+            <div class="analytics-coach-cta-copy">
+              <strong>${isEs ? "Siguiente Paso de Entrenamiento:" : "Recommended Next Training Focus:"}</strong>
+              <span>${
+                worstPhaseKey === "lead"
+                  ? (isEs
+                      ? `Tu mayor fuga ocurre en Apertura (${worstPhaseCount} errores en T1). Simula tus matchups difíciles en Lead Lab 90×90.`
+                      : `Most mistakes cluster in Turn-1 Leads (${worstPhaseCount} flagged turns). Drill tough pairings in Lead Lab 90×90.`)
+                  : (isEs
+                      ? `Tu mayor fuga ocurre en ${worstPhaseKey === "midgame" ? "Medio Juego" : "Cierre"} (${worstPhaseCount} turnos). Audita coberturas o consulta a Coach Porygon.`
+                      : `Most mistakes cluster in ${worstPhaseKey === "midgame" ? "Midgame" : "Endgame"} (${worstPhaseCount} turns). Audit coverage or ask Coach Porygon.`)
+              }</span>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-gold btn-xs" id="btn-an-cta-lead" type="button">Lead Lab 90×90</button>
+              <button class="btn btn-ghost btn-xs" id="btn-an-cta-ta" type="button">${isEs ? "Analizar Equipo" : "Audit Team"}</button>
+              <button class="btn btn-greatball btn-xs" id="btn-an-cta-qa" type="button">${isEs ? "Preguntar al Coach" : "Ask Coach"}</button>
+            </div>
+          </div>`
+        : "";
+
     body.innerHTML = `
+      ${teamDbStripHtml}
+      ${coachCtaHtml}
       <div class="kpi-strip">
         <div class="kpi-card">
           <div class="kpi-name">${isEs ? "Win Rate" : "Win Rate"}</div>
@@ -3471,27 +5931,295 @@
         </div>
       </div>
 
-      <div class="subhead">${isEs ? "Historial de Partidas Exportadas" : "Exported Match History"}</div>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>${isEs ? "Fecha" : "Date"}</th>
-            <th>${isEs ? "Cruce" : "Matchup"}</th>
-            <th>${isEs ? "Res." : "Res."}</th>
-            <th class="num">${isEs ? "Turnos" : "Turns"}</th>
-            <th class="num">${isEs ? "Prec." : "Acc."}</th>
-            <th class="num">RNG</th>
-          </tr>
-        </thead>
-        <tbody>${matchRows}</tbody>
-      </table>
+      <div class="subhead">${isEs ? "Historial de Partidas (Haz click para abrir Telemetría Turno a Turno + Insights AI)" : "Match History (Click any row to open Turn-by-Turn Telemetry & AI Insights)"}</div>
+      <div style="overflow-x:auto">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>${isEs ? "Fecha" : "Date"}</th>
+              <th>${isEs ? "Cruce" : "Matchup"}</th>
+              <th>${isEs ? "Res." : "Res."}</th>
+              <th class="num">${isEs ? "Turnos" : "Turns"}</th>
+              <th class="num">${isEs ? "Prec." : "Acc."}</th>
+              <th class="num">${state.style === "scientific" ? "Regret" : (isEs ? "Costo" : "Cost")}</th>
+              <th class="num">${state.style === "scientific" ? "RNG" : (isEs ? "Suerte" : "Luck")}</th>
+              <th class="num">AI</th>
+            </tr>
+          </thead>
+          <tbody>${matchRows}</tbody>
+        </table>
+      </div>
+      <div class="analytics-detail-panel" id="analytics-match-detail-box"></div>
     `;
+
+    wireAnalyticsTeamDbHandlers(body);
+    if ($("btn-an-cta-lead")) $("btn-an-cta-lead").onclick = () => openLeadLabView();
+    if ($("btn-an-cta-ta")) $("btn-an-cta-ta").onclick = () => openTeamAnalyzerView();
+    if ($("btn-an-cta-qa")) $("btn-an-cta-qa").onclick = () => openCoachQaModal();
+    const visibleMatches = (d.matches || []).slice(0, 30);
+    body.querySelectorAll(".analytics-match-row[data-match-idx]").forEach((rowEl) => {
+      rowEl.addEventListener("click", () => {
+        const m = visibleMatches[parseInt(rowEl.dataset.matchIdx || "0", 10)];
+        if (m) {
+          body.querySelectorAll(".analytics-match-row").forEach((x) => x.classList.remove("selected"));
+          rowEl.classList.add("selected");
+          openAnalyticsMatchTurns(m);
+        }
+      });
+    });
+
+    if (visibleMatches.length) {
+      const keepMatch =
+        (state.selectedAnalyticsMatch &&
+          visibleMatches.find(
+            (m) =>
+              m.match_id === state.selectedAnalyticsMatch.match_id &&
+              Number(m.game_number || 1) === Number(state.selectedAnalyticsMatch.game_number || 1)
+          )) ||
+        visibleMatches[0];
+      const keepIdx = visibleMatches.indexOf(keepMatch);
+      const keepEl = body.querySelector(`.analytics-match-row[data-match-idx="${keepIdx}"]`);
+      if (keepEl) keepEl.classList.add("selected");
+      await openAnalyticsMatchTurns(keepMatch);
+    }
   }
 
-  function openAnalyticsView() {
+  async function openAnalyticsMatchTurns(matchObj) {
+    state.selectedAnalyticsMatch = matchObj;
+    const box = $("analytics-match-detail-box");
+    if (!box) return;
+    const isEs = state.lang === "es";
+    box.innerHTML = `<div class="muted-sm">${isEs ? "Cargando turnos e insights desde DuckDB..." : "Loading turn-by-turn telemetry from DuckDB..."}</div>`;
+    try {
+      const qs = new URLSearchParams({
+        match_id: matchObj.match_id,
+        team: matchObj.team_folder || "all",
+        game_number: String(matchObj.game_number || 1),
+      });
+      const res = await fetch(`/api/telemetry/turns?${qs.toString()}`);
+      const d = await res.json();
+      if (!res.ok || !d.ok) {
+        box.innerHTML = `<div class="muted-sm">Error: ${escapeHtml(d.error || "Failed to load turns")}</div>`;
+        return;
+      }
+      state.analyticsMatchTurns = d;
+      renderAnalyticsMatchTurnsPanel();
+    } catch (err) {
+      box.innerHTML = `<div class="muted-sm">Error: ${escapeHtml(String(err))}</div>`;
+    }
+  }
+
+  function renderAnalyticsMatchTurnsPanel() {
+    const box = $("analytics-match-detail-box");
+    const d = state.analyticsMatchTurns;
+    if (!box || !d) return;
+    const isEs = state.lang === "es";
+    const allTurns = d.turns || [];
+    const filt = state.analyticsTurnFilter || "all";
+
+    const filteredTurns = allTurns.filter((t) => {
+      const vk = String(t.verdict_key || "").toLowerCase();
+      const regVal = Number(t.nash_regret || 0);
+      const ve = String(t.variance_events || "").trim();
+      const hasAi = Boolean(String(t.llm_model || "").trim());
+      if (filt === "mistakes") return ["inaccuracy", "weak_dominated", "strict_dominated", "mistake", "blunder"].includes(vk);
+      if (filt === "regret") return regVal >= 0.15;
+      if (filt === "variance") return Boolean(ve && ve.toLowerCase() !== "none");
+      if (filt === "missing_ai") return !hasAi;
+      return true;
+    });
+
+    const symForVerdict = (vk) => {
+      const v = String(vk || "").toLowerCase();
+      if (v === "optimal") return ["!!", "optimal"];
+      if (v === "good") return ["!", "good"];
+      if (v === "inaccuracy") return ["?!", "inaccuracy"];
+      if (v === "weak_dominated" || v === "mistake") return ["?", "mistake"];
+      if (v === "strict_dominated" || v === "blunder") return ["??", "blunder"];
+      return ["·", "good"];
+    };
+
+    const filterBtns = [
+      { id: "all", lbl: isEs ? `Todos (${allTurns.length})` : `All (${allTurns.length})` },
+      { id: "mistakes", lbl: isEs ? "Errores (?!/?/??)" : "Mistakes (?!/?/??)" },
+      { id: "regret", lbl: isEs ? "Alto Regret (≥0.15)" : "High Regret (≥0.15)" },
+      { id: "variance", lbl: isEs ? "Varianza RNG" : "RNG Variance" },
+      { id: "missing_ai", lbl: isEs ? "Sin IA" : "Missing AI" },
+    ]
+      .map(
+        (f) =>
+          `<button class="tf-chip ${filt === f.id ? "active" : ""}" type="button" data-tf="${f.id}">${escapeHtml(f.lbl)}</button>`
+      )
+      .join("");
+
+    const rowsHtml = filteredTurns.length
+      ? filteredTurns
+          .map((t) => {
+            const [sym, cls] = symForVerdict(t.verdict_key);
+            const t1Leads = [t.trainer_1_active_1, t.trainer_1_active_2].filter((x) => x && x !== "None").join(" + ");
+            const t2Leads = [t.trainer_2_active_1, t.trainer_2_active_2].filter((x) => x && x !== "None").join(" + ");
+            const fieldNotes = [
+              t.weather && t.weather !== "Clear" ? t.weather : "",
+              t.terrain && t.terrain !== "None" ? t.terrain : "",
+              t.field_conditions && t.field_conditions !== "None" ? t.field_conditions : "",
+            ].filter(Boolean);
+            const tagsHtml = String(t.telemetry_tags || "")
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((tg) => `<span class="t-tag-pill">${escapeHtml(tg)}</span>`)
+              .join("");
+            const varTxt =
+              t.variance_events && String(t.variance_events).toLowerCase() !== "none"
+                ? `<div class="muted-xs" style="color:#fde68a">${escapeHtml(t.variance_events)}</div>`
+                : "";
+            const topActionHtml =
+              t.top_nash_action && t.top_nash_action !== t.trainer_1_moves
+                ? `<div class="muted-xs" style="color:#67e8f9">Nash #1: ${escapeHtml(t.top_nash_action)}</div>`
+                : "";
+            const modelPill = t.llm_model
+              ? `<span class="tag-neutral" style="font-size:10px">${escapeHtml(t.llm_model)}</span>`
+              : `<span class="tag-neutral" style="font-size:10px">Witness / Template</span>`;
+            return `<tr>
+              <td>
+                <strong>T${Number(t.turn || 0)}</strong>
+                ${fieldNotes.length ? `<div class="muted-xs">${escapeHtml(fieldNotes.join(" · "))}</div>` : ""}
+              </td>
+              <td>
+                <div>${escapeHtml(t1Leads || "—")}</div>
+                <div class="muted-xs">vs ${escapeHtml(t2Leads || "—")}</div>
+              </td>
+              <td>
+                <div><strong>${escapeHtml(t.trainer_1_moves || "—")}</strong></div>
+                ${topActionHtml}
+                <div class="muted-xs">Opp: ${escapeHtml(t.trainer_2_moves || "—")}</div>
+              </td>
+              <td class="num">
+                <div>Nash ${Number(t.nash_value || 0) >= 0 ? "+" : ""}${Number(t.nash_value || 0).toFixed(2)}</div>
+                <div class="muted-xs">Regret ${Number(t.nash_regret || 0).toFixed(2)} · CVaR ${Number(t.cvar_10 || 0).toFixed(2)}</div>
+                <div class="muted-xs">ΔHP -${Number(t.damage_dealt_to_trainer_2 || 0).toFixed(0)}% / +${Number(t.damage_dealt_to_trainer_1 || 0).toFixed(0)}%</div>
+              </td>
+              <td>
+                <span class="verdict-pill ${cls}">${escapeHtml(sym)}</span>
+                <div style="margin-top:4px">${tagsHtml}</div>
+                ${varTxt}
+              </td>
+              <td class="ai-insight-cell">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+                  ${modelPill}
+                  <button class="btn btn-ghost btn-xs" type="button" data-regen-saved-turn="${Number(t.turn || 0)}" title="${isEs ? "Regenerar insight de este turno" : "Regenerate AI insight for this turn"}">${UI_ICONS.refresh}</button>
+                </div>
+                <div>${escapeHtml(t.comment || (isEs ? "Sin comentario registrado." : "No commentary recorded."))}</div>
+              </td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="6" class="muted-xs" style="text-align:center;padding:14px">${isEs ? "Ningún turno coincide con este filtro." : "No turns match this filter."}</td></tr>`;
+
+    box.innerHTML = `
+      <div class="analytics-detail-head">
+        <div>
+          <strong style="font-size:14px">${escapeHtml(d.trainer_1)} vs. ${escapeHtml(d.trainer_2)}</strong>
+          <span class="tag-neutral" style="margin-left:6px">G${d.game_number}</span>
+          <span class="tag-neutral">${(d.regulation || "reg_md") === "reg_mc" ? "Reg M-C" : "Reg M-D"}</span>
+          <span class="muted-xs" style="margin-left:8px">${d.ai_commented_count}/${d.total_turns} AI</span>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-greatball btn-xs" id="btn-analytics-gen-ai" type="button">
+            ${isEs ? "Generar Insights AI (Partida)" : "Generate AI Insights (Match)"}
+          </button>
+          <a class="btn btn-ghost btn-xs" href="/api/telemetry/export-csv?team=${encodeURIComponent(d.team_folder || "all")}&match_id=${encodeURIComponent(d.match_id)}" download>
+            ${UI_ICONS.download} ${isEs ? "CSV Partida" : "Match CSV"}
+          </a>
+        </div>
+      </div>
+      <div class="telemetry-filter-bar">${filterBtns}</div>
+      <div class="muted-xs" id="analytics-ai-status" style="margin-bottom:6px"></div>
+      <div style="overflow-x:auto">
+        <table class="data-table telemetry-turns-table">
+          <thead>
+            <tr>
+              <th>${isEs ? "Turno" : "Turn"}</th>
+              <th>${isEs ? "Activos" : "Active Board"}</th>
+              <th>${isEs ? "Acciones" : "Actions"}</th>
+              <th class="num">${isEs ? "Nash / CVaR / ΔHP" : "Nash / CVaR / ΔHP"}</th>
+              <th>${isEs ? "Veredicto & Tags" : "Verdict & Tags"}</th>
+              <th>${isEs ? "Insight Coach AI (Testigo + Ollama)" : "AI Coach Insight (Witness + Ollama)"}</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+
+    box.querySelectorAll(".tf-chip[data-tf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.analyticsTurnFilter = btn.dataset.tf || "all";
+        renderAnalyticsMatchTurnsPanel();
+      });
+    });
+
+    if ($("btn-analytics-gen-ai")) {
+      $("btn-analytics-gen-ai").onclick = () => generateSavedMatchAiInsights(d.match_id, d.team_folder, d.game_number, null);
+    }
+
+    box.querySelectorAll("[data-regen-saved-turn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tn = parseInt(btn.dataset.regenSavedTurn || "0", 10);
+        if (tn > 0) generateSavedMatchAiInsights(d.match_id, d.team_folder, d.game_number, tn);
+      });
+    });
+  }
+
+  async function generateSavedMatchAiInsights(matchId, teamFolder, gameNumber, turnNumber) {
+    const isEs = state.lang === "es";
+    const stEl = $("analytics-ai-status");
+    if (stEl) {
+      stEl.textContent = turnNumber
+        ? (isEs ? `Regenerando Turno ${turnNumber}...` : `Regenerating Turn ${turnNumber}...`)
+        : (isEs ? "Generando insights AI para toda la partida..." : "Generating AI insights for all turns...");
+    }
+    try {
+      const res = await fetch("/api/telemetry/comment-saved-match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          match_id: matchId,
+          team_folder: teamFolder,
+          game_number: gameNumber || 1,
+          turn_number: turnNumber,
+          lang: state.lang,
+          style: state.style,
+          model: state.llmModel || null,
+          endpoint: state.llmEndpoint || null,
+          allow_fallback: true,
+        }),
+      });
+      const out = await res.json();
+      if (!res.ok || !out.ok) {
+        if (stEl) stEl.textContent = `Error: ${out.error || "Failed to generate insights"}`;
+        return;
+      }
+      if (state.selectedAnalyticsMatch) {
+        await loadAndRenderAnalytics(teamFolder);
+      }
+      if (stEl) {
+        stEl.textContent = isEs
+          ? `${out.turns_commented} turno(s) actualizados (${out.model || "witness"}).`
+          : `Updated ${out.turns_commented} turn(s) (${out.model || "witness"}).`;
+      }
+    } catch (err) {
+      if (stEl) stEl.textContent = `Error: ${String(err)}`;
+    }
+  }
+
+  function openAnalyticsView(teamSlugOpt) {
     setStep("analytics");
     renderAnalyticsGuideSteps();
-    loadAndRenderAnalytics();
+    const targetSlug =
+      teamSlugOpt ||
+      (state.activeTeamRosterId ? normalizeTeamFolderSlug(state.activeTeamRosterId) : "") ||
+      undefined;
+    loadAndRenderAnalytics(targetSlug);
   }
 
   if ($("btn-refresh-analytics")) $("btn-refresh-analytics").onclick = () => loadAndRenderAnalytics();
@@ -3630,23 +6358,26 @@
   // Dedicated Topbar View: Zero-AI Offline Base64 Prep Tools
   // -------------------------------------------------------------------------
   function populatePrepRosterSelect() {
-    const sel = $("prep-roster-select");
-    if (!sel) return;
     const isEs = state.lang === "es";
     const rosters = (state.app && state.app.rosters) || [];
-    const prevVal = sel.value;
-    if (!rosters.length) {
-      sel.innerHTML = `<option value="">${isEs ? "(Sin equipos DuckDB)" : "(No saved rosters)"}</option>`;
-      return;
-    }
-    sel.innerHTML = rosters
-      .map((r) => `<option value="${escapeHtml(r.roster_id)}">${escapeHtml(r.display_name || r.roster_id)}</option>`)
-      .join("");
-    if (prevVal && rosters.some((r) => r.roster_id === prevVal)) {
-      sel.value = prevVal;
-    } else if (state.selectedRosterId.t1 && rosters.some((r) => r.roster_id === state.selectedRosterId.t1)) {
-      sel.value = state.selectedRosterId.t1;
-    }
+    [$("prep-roster-select"), $("ta-roster-select")].forEach((sel) => {
+      if (!sel) return;
+      const prevVal = sel.value;
+      if (!rosters.length) {
+        sel.innerHTML = `<option value="">${isEs ? "(Sin equipos DuckDB)" : "(No saved rosters)"}</option>`;
+        return;
+      }
+      sel.innerHTML = rosters
+        .map((r) => `<option value="${escapeHtml(r.roster_id)}">${escapeHtml(r.display_name || r.roster_id)}</option>`)
+        .join("");
+      if (prevVal && rosters.some((r) => r.roster_id === prevVal)) {
+        sel.value = prevVal;
+      } else if (state.activeTeamRosterId && rosters.some((r) => r.roster_id === state.activeTeamRosterId)) {
+        sel.value = state.activeTeamRosterId;
+      } else if (state.selectedRosterId.t1 && rosters.some((r) => r.roster_id === state.selectedRosterId.t1)) {
+        sel.value = state.selectedRosterId.t1;
+      }
+    });
   }
 
   function updatePrepControlsUI() {
@@ -3698,8 +6429,8 @@
     if (state.prep.usePaste && !pasteText) {
       if (statusEl) {
         statusEl.textContent = isEs
-          ? "Pega un equipo 66-SP de Regulation M-C antes de generar."
-          : "Paste a Regulation M-C 66-SP team before generating.";
+          ? "Pega un equipo 66-SP de Champions antes de generar."
+          : "Paste a Champions 66-SP team before generating.";
       }
       return;
     }
@@ -3776,14 +6507,23 @@
     } finally {
       state.prep.generating = false;
       updatePrepControlsUI();
+      refreshTrainingProgress();
     }
   }
 
-  function openPrepToolsView(targetKind) {
+  function openPrepToolsView(targetKind, rosterIdOpt) {
     if (targetKind === "speed_tiers" || targetKind === "damage_matrix") {
       state.prep.kind = targetKind;
     }
     populatePrepRosterSelect();
+    const pickId = rosterIdOpt || state.activeTeamRosterId;
+    if (pickId && $("prep-roster-select")) {
+      const rosters = (state.app && state.app.rosters) || [];
+      if (rosters.some((r) => r.roster_id === pickId)) {
+        state.prep.usePaste = false;
+        $("prep-roster-select").value = pickId;
+      }
+    }
     setStep("prep");
     updatePrepControlsUI();
     if (!state.prep.usePaste && $("prep-roster-select") && $("prep-roster-select").value) {
@@ -3791,7 +6531,6 @@
     }
   }
 
-  if ($("btn-open-prep-view")) $("btn-open-prep-view").onclick = () => openPrepToolsView();
   if ($("btn-prep-back")) {
     $("btn-prep-back").onclick = () => setStep("home");
   }
@@ -3840,25 +6579,413 @@
     if (state.turnResults && Object.keys(state.turnResults).length > 0 && state.matchSummary) {
       setStep("review");
     } else {
+      if (!state.selectedRosterId.t1 && state.activeTeamRosterId) {
+        selectSavedRoster("t1", state.activeTeamRosterId);
+      }
       setStep("setup");
     }
   }
 
-  function openLeadLabView() {
+  function openLeadLabView(t1IdOpt, t2PasteOpt) {
     populateLeadLabRosterSelects();
+    const pickT1 = t1IdOpt || state.activeTeamRosterId;
+    if (pickT1 && $("ll-t1-roster-select")) {
+      const rosters = (state.app && state.app.rosters) || [];
+      if (rosters.some((r) => r.roster_id === pickT1)) {
+        state.leadLab.t1UsePaste = false;
+        $("ll-t1-roster-select").value = pickT1;
+        renderLeadLabRosterPreview("t1");
+      }
+    }
+    if (t2PasteOpt && t2PasteOpt.trim()) {
+      state.leadLab.t2Mode = "full";
+      state.leadLab.t2UsePaste = true;
+      if ($("ll-t2-paste-input")) $("ll-t2-paste-input").value = t2PasteOpt.trim();
+    }
     setStep("lead-lab");
     updateLeadLabControlsUI();
     refreshLeadLabVault();
     scheduleLeadLabCacheLookup(0);
   }
 
-  function openMdScoutView() {
-    setStep("md-scout");
-    const frame = $("md-scout-iframe");
-    if (frame && !state.mdScoutLoaded) {
-      frame.src = "/api/reg-md-scout";
-      state.mdScoutLoaded = true;
+  function updateTeamAnalyzerControlsUI() {
+    const isEs = state.lang === "es";
+    if ($("ta-paste-drawer")) $("ta-paste-drawer").style.display = state.teamAnalyzer.usePaste ? "flex" : "none";
+    if ($("ta-roster-select")) $("ta-roster-select").style.display = state.teamAnalyzer.usePaste ? "none" : "inline-block";
+    if ($("btn-ta-toggle-paste")) {
+      $("btn-ta-toggle-paste").textContent = state.teamAnalyzer.usePaste
+        ? (isEs ? "Usar DuckDB" : "Use Saved Roster")
+        : (isEs ? "Pegar 66-SP" : "Paste 66-SP");
     }
+    if ($("btn-ta-analyze")) $("btn-ta-analyze").disabled = Boolean(state.teamAnalyzer.loading);
+    if ($("lbl-ta-analyze")) {
+      $("lbl-ta-analyze").textContent = state.teamAnalyzer.loading
+        ? (isEs ? "Analizando..." : "Analyzing...")
+        : (isEs ? "Analizar" : "Analyze");
+    }
+  }
+
+  function renderTeamAnalyzerDashboard() {
+    const container = $("ta-dashboard-body");
+    const d = state.teamAnalyzer.data;
+    if (!container || !d) return;
+    const isEs = state.lang === "es";
+    const useMega = state.teamAnalyzer.useMega !== false;
+    const mons = d.pokemon || [];
+    const rc = d.role_checklist || {};
+    const summary = d.summary || {};
+    const urls = d.sprite_urls || {};
+    const b64 = d.sprites || {};
+
+    const getSpriteUrl = (spKey) => {
+      if (urls[spKey] && urls[spKey].sprite_url) return urls[spKey].sprite_url;
+      if (b64[spKey]) return b64[spKey];
+      return "";
+    };
+
+    const multClass = (m) => {
+      if (m === 0) return "m0";
+      if (m <= 0.25) return "m025";
+      if (m < 1) return "m05";
+      if (m >= 4) return "m4";
+      if (m > 1) return "m2";
+      return "m1";
+    };
+
+    const roleBadges = [
+      ["Fake Out", rc.fake_out],
+      ["Tailwind", rc.tailwind],
+      ["Trick Room", rc.trick_room],
+      [isEs ? "Redirección" : "Redirection", rc.redirection],
+      ["Wide Guard", rc.wide_guard],
+      ["Intimidate / Pivot", rc.intimidate_or_control],
+      [isEs ? "Clima" : "Weather", rc.weather_control],
+      [isEs ? "Campo" : "Terrain", rc.terrain_control],
+      ["Mega", rc.mega_evolution],
+    ]
+      .map(([lbl, arr]) => {
+        const list = arr || [];
+        return `<span class="ta-role-pill ${list.length ? "on" : ""}"><strong>${escapeHtml(lbl)}:</strong> ${list.length ? escapeHtml(list.join(", ")) : "—"}</span>`;
+      })
+      .join("");
+
+    const alertChips = (summary.defensive_alerts || [])
+      .map((a) => `<span class="ta-role-pill warn">${UI_ICONS.alert} ${escapeHtml(a.type)} (${a.weak_count} ${isEs ? "déb." : "weak"})</span>`)
+      .join("");
+    const gapChips = (summary.offensive_gaps || [])
+      .map((g) => `<span class="ta-role-pill warn">${isEs ? "Sin SE:" : "No SE:"} ${escapeHtml(g)}</span>`)
+      .join("");
+
+    const cardsHtml = mons
+      .map((mon) => {
+        const form = useMega && mon.mega ? mon.mega : mon.base;
+        const spUrl = getSpriteUrl(form.sprite_key) || getSpriteUrl(mon.species);
+        const statRows = STAT_KEYS.map((k) => {
+          const val = Number((form.stats_50 || {})[k] || 0);
+          const pct = Math.min(100, Math.round((val / 215) * 100));
+          const col = k === "spe" ? "#22d3ee" : k === "hp" ? "#4ade80" : "#60a5fa";
+          return `<div class="ta-stat-row">
+            <span>${STAT_LABELS[k]}</span>
+            <strong>${val}</strong>
+            <div class="ta-stat-track"><div class="ta-stat-fill" style="width:${pct}%;background:${col}"></div></div>
+          </div>`;
+        }).join("");
+        const movesTxt = (mon.moves || [])
+          .map((mv) => `${mv.name} (${mv.type}${mv.is_stab ? " · STAB" : ""})`)
+          .join(" · ");
+        return `<article class="panel ta-mon-card">
+          <div class="ta-mon-head">
+            <div class="ta-mon-id">
+              ${spUrl ? `<img src="${escapeHtml(spUrl)}" alt="${escapeHtml(form.species)}" />` : ""}
+              <div>
+                <div class="ta-mon-title">${escapeHtml(form.species)} <span class="muted-xs">· ${escapeHtml(mon.item)}</span></div>
+                <div class="ta-mon-sub">${escapeHtml((form.types || []).join(" / "))} · ${escapeHtml(form.ability)} · ${escapeHtml(mon.nature)}</div>
+                <div class="muted-xs">${escapeHtml(mon.sp_line)} (${mon.sp_total} SP) · BST ${form.bst}</div>
+              </div>
+            </div>
+            ${mon.has_mega ? `<span class="cyber-pill cyan-pill" style="font-size:10px">${useMega ? "MEGA" : "BASE"}</span>` : ""}
+          </div>
+          ${statRows}
+          <div class="muted-xs" style="border-top:1px solid rgba(148,163,184,0.12);padding-top:5px">${escapeHtml(movesTxt)}</div>
+        </article>`;
+      })
+      .join("");
+
+    const defRows = useMega && summary.defensive_matrix_mega ? summary.defensive_matrix_mega : (d.defensive_matrix || []);
+    const monHeaders = mons.map((m) => `<th class="num">${escapeHtml(m.short_label.slice(0, 7))}</th>`).join("");
+    const defTableRows = defRows
+      .map(
+        (r) => `<tr>
+          <td><strong>${escapeHtml(r.type)}</strong></td>
+          ${(r.multipliers || []).map((m) => `<td class="num"><span class="ta-mult-pill ${multClass(m)}">${m === 0 ? "0×" : `${m}×`}</span></td>`).join("")}
+          <td class="num" style="color:${r.weak_count >= 3 ? "#fda4af" : "inherit"}">${r.weak_count}</td>
+          <td class="num" style="color:#86efac">${r.resist_count + r.immune_count}</td>
+          <td class="num" style="color:${r.net_balance < 0 ? "#fda4af" : r.net_balance >= 2 ? "#86efac" : "#cbd5e1"}">${r.net_balance >= 0 ? "+" : ""}${r.net_balance}</td>
+        </tr>`
+      )
+      .join("");
+
+    const offCells = (d.offensive_matrix || [])
+      .map(
+        (r) => `<div class="ta-off-cell ${r.coverage_gap ? "gap" : ""}">
+          <div style="display:flex;justify-content:space-between;font-weight:700">
+            <span>${escapeHtml(r.type)}</span>
+            <span style="color:${r.coverage_gap ? "#fda4af" : "#86efac"}">${r.se_mon_count} SE (${r.stab_se_count} STAB)</span>
+          </div>
+          <div class="muted-xs" style="margin-top:2px">${(r.examples || []).length ? escapeHtml(r.examples.join(", ")) : (isEs ? "Sin cobertura SE" : "Coverage gap")}</div>
+        </div>`
+      )
+      .join("");
+
+    const threatRows = (d.meta_threats || [])
+      .map((t) => {
+        const spUrl = getSpriteUrl(t.sprite_key) || getSpriteUrl(t.species);
+        return `<tr>
+          <td>#${t.rank}</td>
+          <td>
+            <div style="display:flex;align-items:center;gap:6px">
+              ${spUrl ? `<img src="${escapeHtml(spUrl)}" width="24" height="24" alt="${escapeHtml(t.species)}" />` : ""}
+              <strong>${escapeHtml(t.species)}</strong>
+              <span class="muted-xs">${escapeHtml((t.types || []).join("/"))} · ${escapeHtml(t.top_ability || "")}</span>
+            </div>
+          </td>
+          <td class="num">${t.usage_pct}%</td>
+          <td class="num">${t.ref_spe}</td>
+          <td class="num">${t.outspeeds_count}/6</td>
+          <td style="color:${t.threatened_count >= 3 ? "#fda4af" : "#e2e8f0"}">${escapeHtml((t.threatened || []).join(", ") || "—")}</td>
+          <td style="color:#86efac">${escapeHtml((t.counters || []).join(", ") || "—")}</td>
+        </tr>`;
+      })
+      .join("");
+
+    container.innerHTML = `
+      <div class="panel ta-summary-panel">
+        <div class="ta-kpi-row">
+          <div>
+            <strong style="font-size:15px">${escapeHtml(d.team_name)}</strong>
+            <span class="tag-neutral" style="margin-left:6px">${(d.regulation || "reg_md") === "reg_mc" ? "Reg M-C" : "Reg M-D"}</span>
+            <span class="muted-xs" style="margin-left:8px">Avg BST ${summary.avg_bst || "—"} · ${isEs ? "Rápido" : "Fastest"}: ${escapeHtml((rc.fastest && rc.fastest.species) || "—")} (${(rc.fastest && rc.fastest.spe) || 0}) · ${isEs ? "Lento" : "Slowest"}: ${escapeHtml((rc.slowest && rc.slowest.species) || "—")} (${(rc.slowest && rc.slowest.spe) || 0})</span>
+          </div>
+          <button class="btn btn-ghost btn-xs" id="btn-ta-toggle-mega" type="button">
+            ${useMega ? (isEs ? "Formas Mega Activas" : "Mega Forms Active") : (isEs ? "Formas Base" : "Base Forms")}
+          </button>
+        </div>
+        <div class="ta-roles-strip">
+          ${roleBadges}
+          <span class="ta-role-pill on">Protect: ${rc.protect_count || 0}/6</span>
+          <span class="ta-role-pill">Phys ${rc.physical_attackers || 0} / Spec ${rc.special_attackers || 0}</span>
+          ${alertChips}
+          ${gapChips}
+        </div>
+      </div>
+
+      <div class="ta-roster-grid">${cardsHtml}</div>
+
+      <div class="ta-matrices-grid">
+        <div class="panel" style="padding:12px 14px">
+          <div class="subhead" style="margin-top:0">${isEs ? "Matriz Defensiva de 18 Tipos (Con Habilidades)" : "Ability-Aware 18-Type Defensive Matrix"}</div>
+          <div style="overflow-x:auto">
+            <table class="data-table">
+              <thead><tr><th>${isEs ? "Tipo" : "Type"}</th>${monHeaders}<th class="num">${isEs ? "Déb" : "Wk"}</th><th class="num">Res/Inm</th><th class="num">${isEs ? "Bal" : "Net"}</th></tr></thead>
+              <tbody>${defTableRows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel" style="padding:12px 14px">
+          <div class="subhead" style="margin-top:0">${isEs ? `Cobertura Ofensiva STAB & Moves (${summary.offensive_covered_types || 0}/18)` : `Offensive STAB & Move Coverage (${summary.offensive_covered_types || 0}/18)`}</div>
+          <div class="ta-off-grid">${offCells}</div>
+        </div>
+      </div>
+
+      <div class="panel" style="padding:12px 14px">
+        <div class="subhead" style="margin-top:0">${isEs ? `Radar de Amenazas Meta (Top ${d.top_n} · ${d.total_meta_teams} equipos DuckDB)` : `Top ${d.top_n} Meta Threat Radar (${d.total_meta_teams} DuckDB teams)`}</div>
+        <div style="overflow-x:auto">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>${isEs ? "Amenaza Meta" : "Meta Threat"}</th>
+                <th class="num">${isEs ? "Uso" : "Usage"}</th>
+                <th class="num">Spe (32 SP)</th>
+                <th class="num">${isEs ? "Supera" : "Outspeeds"}</th>
+                <th>${isEs ? "Pega SE a tu equipo" : "Hits Your Team SE"}</th>
+                <th>${isEs ? "Tus Counters SE" : "Your SE Counters"}</th>
+              </tr>
+            </thead>
+            <tbody>${threatRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    if ($("btn-ta-toggle-mega")) {
+      $("btn-ta-toggle-mega").onclick = () => {
+        state.teamAnalyzer.useMega = !state.teamAnalyzer.useMega;
+        renderTeamAnalyzerDashboard();
+      };
+    }
+  }
+
+  async function runTeamAnalyzer() {
+    const isEs = state.lang === "es";
+    const statusEl = $("ta-status-msg");
+    const pillEl = $("ta-meta-pill");
+    const rosterId = $("ta-roster-select") ? $("ta-roster-select").value : "";
+    const pasteText = $("ta-paste-input") ? $("ta-paste-input").value.trim() : "";
+    const teamName = $("ta-paste-name") ? $("ta-paste-name").value.trim() : "";
+    const topN = parseInt(($("ta-topn-select") && $("ta-topn-select").value) || "20", 10);
+    state.teamAnalyzer.topN = topN;
+
+    if (state.teamAnalyzer.usePaste && !pasteText) {
+      if (statusEl) {
+        statusEl.textContent = isEs
+          ? "Pega un equipo Showdown (66-SP o OTS) antes de analizar."
+          : "Paste a Showdown team (66-SP or OTS) before analyzing.";
+      }
+      return;
+    }
+    state.teamAnalyzer.loading = true;
+    updateTeamAnalyzerControlsUI();
+    if (statusEl) statusEl.textContent = isEs ? "Calculando stats Lv.50, 18 tipos y amenazas meta..." : "Computing Lv.50 stats, 18-type matrix & meta threats...";
+
+    try {
+      const payload = { top_n: topN };
+      if (state.teamAnalyzer.usePaste) {
+        payload.paste_text = pasteText;
+        if (teamName) payload.team_name = teamName;
+      } else if (rosterId) {
+        payload.roster_id = rosterId;
+      }
+      const res = await fetch("/api/team-analyzer/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok || !d.ok) {
+        if (statusEl) statusEl.textContent = `Error: ${d.error || "Team analysis failed"}`;
+        return;
+      }
+      state.teamAnalyzer.data = d;
+      renderTeamAnalyzerDashboard();
+      if (statusEl) {
+        statusEl.textContent = isEs
+          ? `Análisis listo: ${d.team_name} · ${d.summary.offensive_covered_types}/18 cobertura SE · ${(d.summary.defensive_alerts || []).length} alertas defensivas.`
+          : `Analysis ready: ${d.team_name} · ${d.summary.offensive_covered_types}/18 SE coverage · ${(d.summary.defensive_alerts || []).length} defensive alerts.`;
+      }
+      if (pillEl) {
+        pillEl.style.display = "inline-flex";
+        pillEl.textContent = `Top ${d.top_n} · Avg BST ${d.summary.avg_bst}`;
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Error: ${String(err)}`;
+    } finally {
+      state.teamAnalyzer.loading = false;
+      updateTeamAnalyzerControlsUI();
+    }
+  }
+
+  async function downloadTeamAnalyzerHtml() {
+    const isEs = state.lang === "es";
+    const statusEl = $("ta-status-msg");
+    const rosterId = $("ta-roster-select") ? $("ta-roster-select").value : "";
+    const pasteText = $("ta-paste-input") ? $("ta-paste-input").value.trim() : "";
+    const teamName = $("ta-paste-name") ? $("ta-paste-name").value.trim() : "";
+    const topN = parseInt(($("ta-topn-select") && $("ta-topn-select").value) || "20", 10);
+    const payload = { kind: "team_analyzer", top_n: topN, lang: state.lang };
+    if (state.teamAnalyzer.usePaste) {
+      payload.paste_text = pasteText;
+      if (teamName) payload.team_name = teamName;
+    } else {
+      payload.roster_id = rosterId;
+    }
+    try {
+      if (statusEl) statusEl.textContent = isEs ? "Generando HTML móvil offline Base64..." : "Building offline Base64 HTML...";
+      const res = await fetch("/api/prep-tools/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok || !d.ok) {
+        if (statusEl) statusEl.textContent = `Error: ${d.error || "HTML export failed"}`;
+        return;
+      }
+      const a = document.createElement("a");
+      a.href = d.download_url;
+      a.download = d.filename || "team_analyzer_mobile.html";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (statusEl) {
+        statusEl.textContent = isEs
+          ? `HTML Offline descargado (${d.filename} · ${d.size_kb} KB).`
+          : `Offline HTML downloaded (${d.filename} · ${d.size_kb} KB).`;
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Error: ${String(err)}`;
+    }
+  }
+
+  function openTeamAnalyzerView(rosterIdOpt) {
+    populatePrepRosterSelect();
+    const pickId = rosterIdOpt || state.activeTeamRosterId;
+    if (pickId && $("ta-roster-select")) {
+      const rosters = (state.app && state.app.rosters) || [];
+      if (rosters.some((r) => r.roster_id === pickId)) {
+        state.teamAnalyzer.usePaste = false;
+        $("ta-roster-select").value = pickId;
+      }
+    }
+    setStep("team-analyzer");
+    updateTeamAnalyzerControlsUI();
+    runTeamAnalyzer();
+  }
+
+  if ($("btn-ta-back")) $("btn-ta-back").onclick = () => setStep("home");
+  if ($("btn-ta-open-speed")) {
+    $("btn-ta-open-speed").onclick = () => {
+      const rid = (!state.teamAnalyzer.usePaste && $("ta-roster-select") && $("ta-roster-select").value) || state.activeTeamRosterId;
+      if (state.teamAnalyzer.usePaste && $("ta-paste-input") && $("ta-paste-input").value.trim()) {
+        state.prep.usePaste = true;
+        if ($("prep-paste-input")) $("prep-paste-input").value = $("ta-paste-input").value;
+        if ($("prep-paste-name") && $("ta-paste-name")) $("prep-paste-name").value = $("ta-paste-name").value;
+        openPrepToolsView("speed_tiers");
+        generatePrepToolPreview();
+      } else {
+        openPrepToolsView("speed_tiers", rid);
+      }
+    };
+  }
+  if ($("btn-ta-open-damage")) {
+    $("btn-ta-open-damage").onclick = () => {
+      const rid = (!state.teamAnalyzer.usePaste && $("ta-roster-select") && $("ta-roster-select").value) || state.activeTeamRosterId;
+      if (state.teamAnalyzer.usePaste && $("ta-paste-input") && $("ta-paste-input").value.trim()) {
+        state.prep.usePaste = true;
+        if ($("prep-paste-input")) $("prep-paste-input").value = $("ta-paste-input").value;
+        if ($("prep-paste-name") && $("ta-paste-name")) $("prep-paste-name").value = $("ta-paste-name").value;
+        openPrepToolsView("damage_matrix");
+        generatePrepToolPreview();
+      } else {
+        openPrepToolsView("damage_matrix", rid);
+      }
+    };
+  }
+  if ($("btn-ta-toggle-paste")) {
+    $("btn-ta-toggle-paste").onclick = () => {
+      state.teamAnalyzer.usePaste = !state.teamAnalyzer.usePaste;
+      updateTeamAnalyzerControlsUI();
+    };
+  }
+  if ($("btn-ta-analyze")) $("btn-ta-analyze").onclick = runTeamAnalyzer;
+  if ($("btn-ta-download-html")) $("btn-ta-download-html").onclick = downloadTeamAnalyzerHtml;
+  if ($("ta-roster-select")) {
+    $("ta-roster-select").onchange = () => {
+      if (!state.teamAnalyzer.usePaste) runTeamAnalyzer();
+    };
+  }
+  if ($("ta-topn-select")) {
+    $("ta-topn-select").onchange = () => runTeamAnalyzer();
   }
 
   // -------------------------------------------------------------------------
@@ -3933,20 +7060,18 @@
       .map((r) => {
         const isRival = r.team_scope === "rival";
         const scopeBadge = isRival
-          ? `<span class="cyber-pill gold-pill">${isEs ? "🛡 Rival" : "🛡 Rival"}</span>`
-          : `<span class="cyber-pill cyan-pill">${isEs ? "🏠 Propio" : "🏠 Own"}</span>`;
+          ? `<span class="cyber-pill gold-pill">${isEs ? "Rival" : "Rival"}</span>`
+          : `<span class="cyber-pill cyan-pill">${isEs ? "Propio" : "Own"}</span>`;
         const eloBadge =
           r.source_type === "showdown_ladder"
-            ? `<span class="tdb-elo-chip">${escapeHtml(r.source_legend || "Showdown Opponent")}</span>`
+            ? `<span class="tdb-elo-chip">${escapeHtml(r.source_legend || "Showdown Ladder")}</span>`
             : "";
-        const spritesHtml = (r.species_sprites || [])
-          .map(
-            (sp) =>
-              `<div class="tdb-mon-chip" title="${escapeHtml(sp.species)}">${
-                sp.sprite_url ? `<img src="${escapeHtml(sp.sprite_url)}" alt="${escapeHtml(sp.species)}" />` : ""
-              }<span>${escapeHtml(sp.species)}</span></div>`
-          )
-          .join("");
+        const isExpanded = state.tdbExpandedIds && state.tdbExpandedIds.has(r.roster_id);
+        const monsData = r.species_sprites || [];
+        const spritesHtml = renderGraphicalMonStripHtml(monsData, {
+          toggleAttr: `data-tdb-toggle-sets="${escapeHtml(r.roster_id)}"`,
+        });
+        const expandedSheetHtml = isExpanded ? renderGraphicalOtsSheetHtml(monsData, isEs) : "";
         return `<article class="panel tdb-card ${isRival ? "is-rival" : "is-own"}" data-tdb-rid="${escapeHtml(r.roster_id)}">
           <div class="tdb-card-head">
             <div>
@@ -3954,26 +7079,41 @@
               <div class="tdb-meta-chips">
                 ${scopeBadge}
                 <span class="tag-neutral">${escapeHtml(r.archetype || "Balance")}</span>
-                <span class="tag-neutral">${escapeHtml(r.regulation || "Reg M-C")}</span>
+                <span class="tag-neutral">${escapeHtml(r.regulation || "Reg M-D")}</span>
                 ${eloBadge}
               </div>
             </div>
-            <button class="btn btn-ghost btn-xs tdb-del-btn" type="button" data-tdb-del="${escapeHtml(r.roster_id)}" title="${isEs ? "Eliminar de DuckDB" : "Delete from DuckDB"}">✕</button>
+            <button class="btn btn-ghost btn-xs tdb-del-btn" type="button" data-tdb-del="${escapeHtml(r.roster_id)}" title="${isEs ? "Eliminar de DuckDB" : "Delete from DuckDB"}">${UI_ICONS.close}</button>
           </div>
-          <div class="tdb-sprites-row">${spritesHtml}</div>
+          ${spritesHtml}
+          ${expandedSheetHtml}
           <div class="tdb-card-actions">
+            <button class="btn ${isExpanded ? "btn-greatball" : "btn-ghost"} btn-xs" type="button" data-tdb-toggle-sets="${escapeHtml(r.roster_id)}">
+              ${isExpanded ? (isEs ? "▲ Ocultar Sets" : "▲ Hide Sets") : (isEs ? "Sets & Moves" : "Sets & Moves")}
+            </button>
             <button class="btn btn-ghost btn-xs" type="button" data-tdb-flip="${escapeHtml(r.roster_id)}" data-tdb-next-scope="${isRival ? "own" : "rival"}">
               ${isRival ? (isEs ? "Mover a Propios" : "Move to Own") : (isEs ? "Mover a Rivales" : "Move to Rivals")}
             </button>
-            <button class="btn btn-ghost btn-xs" type="button" data-tdb-copy="${escapeHtml(r.roster_id)}">${isEs ? "📋 Copiar" : "📋 Copy"}</button>
-            <button class="btn btn-ghost btn-xs" type="button" data-tdb-prep="${escapeHtml(r.roster_id)}">⚡ Prep</button>
+            <button class="btn btn-ghost btn-xs" type="button" data-tdb-copy="${escapeHtml(r.roster_id)}">${isEs ? "Copiar" : "Copy"}</button>
+            <button class="btn btn-ghost btn-xs" type="button" data-tdb-prep="${escapeHtml(r.roster_id)}">Prep</button>
+            <button class="btn btn-ghost btn-xs" type="button" data-tdb-ta="${escapeHtml(r.roster_id)}">${isEs ? "Equipo" : "Analyze"}</button>
             <button class="btn btn-gold btn-xs" type="button" data-tdb-ll="${escapeHtml(r.roster_id)}" data-tdb-side="${isRival ? "t2" : "t1"}">
-              🎯 ${isRival ? "Lead Lab (Rival)" : "Lead Lab (T1)"}
+              ${isRival ? "Lead Lab (Rival)" : "Lead Lab (T1)"}
             </button>
           </div>
         </article>`;
       })
       .join("");
+
+    grid.querySelectorAll("[data-tdb-toggle-sets]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rid = btn.dataset.tdbToggleSets;
+        if (!rid) return;
+        if (state.tdbExpandedIds.has(rid)) state.tdbExpandedIds.delete(rid);
+        else state.tdbExpandedIds.add(rid);
+        renderTeamDbCards();
+      });
+    });
 
     grid.querySelectorAll("[data-tdb-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -4017,8 +7157,8 @@
         if (!row) return;
         try {
           await navigator.clipboard.writeText(row.paste_text || "");
-          btn.textContent = isEs ? "✓ Copiado" : "✓ Copied";
-          setTimeout(() => { btn.textContent = isEs ? "📋 Copiar" : "📋 Copy"; }, 1200);
+          btn.innerHTML = `${UI_ICONS.check} ${isEs ? "Copiado" : "Copied"}`;
+          setTimeout(() => { btn.textContent = isEs ? "Copiar" : "Copy"; }, 1200);
         } catch (_) {}
       });
     });
@@ -4033,6 +7173,13 @@
           updatePrepControlsUI();
           generatePrepToolPreview();
         }
+      });
+    });
+
+    grid.querySelectorAll("[data-tdb-ta]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rid = btn.dataset.tdbTa;
+        if (rid) openTeamAnalyzerView(rid);
       });
     });
 
@@ -4062,7 +7209,7 @@
   if ($("nav-hub-bo3")) $("nav-hub-bo3").onclick = () => openBo3CoachView();
   if ($("nav-hub-lead-lab")) $("nav-hub-lead-lab").onclick = () => openLeadLabView();
   if ($("nav-hub-analytics")) $("nav-hub-analytics").onclick = () => openAnalyticsView();
-  if ($("nav-hub-md-scout")) $("nav-hub-md-scout").onclick = () => openMdScoutView();
+  if ($("nav-hub-team-analyzer")) $("nav-hub-team-analyzer").onclick = () => openTeamAnalyzerView();
   if ($("nav-hub-team-db")) $("nav-hub-team-db").onclick = () => openTeamDbView();
 
   if ($("cta-card-speed")) $("cta-card-speed").onclick = () => openPrepToolsView("speed_tiers");
@@ -4070,9 +7217,8 @@
   if ($("cta-card-bo3")) $("cta-card-bo3").onclick = () => openBo3CoachView();
   if ($("cta-card-lead-lab")) $("cta-card-lead-lab").onclick = () => openLeadLabView();
   if ($("cta-card-analytics")) $("cta-card-analytics").onclick = () => openAnalyticsView();
-  if ($("cta-card-md-scout")) $("cta-card-md-scout").onclick = () => openMdScoutView();
+  if ($("cta-card-team-analyzer")) $("cta-card-team-analyzer").onclick = () => openTeamAnalyzerView();
   if ($("cta-card-team-db")) $("cta-card-team-db").onclick = () => openTeamDbView();
-  if ($("btn-md-scout-back")) $("btn-md-scout-back").onclick = () => setStep("home");
   if ($("btn-tdb-back")) $("btn-tdb-back").onclick = () => setStep("home");
 
   if ($("btn-tdb-toggle-import")) {
@@ -4092,7 +7238,7 @@
       const paste = ($("tdb-imp-paste") && $("tdb-imp-paste").value.trim()) || "";
       const scope = ($("tdb-imp-scope") && $("tdb-imp-scope").value) || "own";
       const dname = ($("tdb-imp-name") && $("tdb-imp-name").value.trim()) || "";
-      const reg = ($("tdb-imp-reg") && $("tdb-imp-reg").value) || "Reg M-C";
+      const reg = ($("tdb-imp-reg") && $("tdb-imp-reg").value) || "Reg M-D";
       const arch = ($("tdb-imp-arch") && $("tdb-imp-arch").value) || "";
       const eloRaw = ($("tdb-imp-elo") && $("tdb-imp-elo").value.trim()) || "";
       const stEl = $("tdb-imp-status");
@@ -4106,8 +7252,8 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           roster_id: rid,
-          display_name: dname || (scope === "rival" ? "Showdown Opponent" : "My Team"),
-          trainer_hint: scope === "rival" ? "Showdown Opponent" : "trainer_1",
+          display_name: dname || (scope === "rival" ? "Opponent Team" : "My Team"),
+          trainer_hint: scope === "rival" ? "opponent" : "trainer_1",
           paste_text: paste,
           team_scope: scope,
           archetype: arch,
@@ -4187,7 +7333,27 @@
   }
 
   function miniSpriteImg(spName, spritesMap) {
-    const rec = spritesMap && spritesMap[spName];
+    if (!spritesMap || !spName) return "";
+    let rec = spritesMap[spName];
+    if (!rec) {
+      const clean = String(spName).split(",")[0].replace(/\s*\([MF]\)\s*$/i, "").trim();
+      rec = spritesMap[clean];
+      if (!rec && clean.includes("-")) {
+        const parts = clean.split("-");
+        for (let i = parts.length - 1; i >= 1 && !rec; i--) {
+          rec = spritesMap[parts.slice(0, i).join("-")];
+        }
+      }
+      if (!rec) {
+        const normTarget = clean.toLowerCase().replace(/[^a-z0-9]/g, "");
+        for (const [k, v] of Object.entries(spritesMap)) {
+          if (k.toLowerCase().replace(/[^a-z0-9]/g, "") === normTarget) {
+            rec = v;
+            break;
+          }
+        }
+      }
+    }
     const url = rec && rec.sprite_url;
     if (!url) return "";
     return `<img class="ll-mini-spr" src="${escapeHtml(url)}" alt="${escapeHtml(spName)}" title="${escapeHtml(spName)}" loading="lazy" />`;
@@ -4197,6 +7363,7 @@
     const sel = $(`ll-${side}-roster-select`);
     const box = $(`ll-${side}-preview`);
     if (!sel || !box) return;
+    const isEs = state.lang === "es";
     const rosters = (state.app && state.app.rosters) || [];
     const found = rosters.find((r) => r.roster_id === sel.value);
     const mons = (found && (found.species_sprites || found.pokemon)) || [];
@@ -4204,12 +7371,24 @@
       box.innerHTML = "";
       return;
     }
-    box.innerHTML = mons
-      .map(
-        (m) =>
-          `<span class="ll-mon-chip">${spritePairHtml(m.sprite_url, m.item_sprite_url, m.species, m.item)}<span>${escapeHtml(m.species)}</span></span>`
-      )
-      .join("");
+    const isOpen = Boolean(state.leadLab.expandedSets && state.leadLab.expandedSets[side]);
+    const stripHtml = renderGraphicalMonStripHtml(mons, {
+      toggleAttr: `data-ll-toggle-sets="${side}"`,
+    });
+    const toolbarHtml = `<div class="gfx-ots-toolbar">
+      <span>${isEs ? "Click en cualquier Pokémon para ver objeto, habilidad y 4 movimientos" : "Click any Pokémon tile to inspect item, ability & 4 moves"}</span>
+      <button type="button" class="btn ${isOpen ? "btn-greatball" : "btn-ghost"} btn-xs" data-ll-toggle-sets="${side}">
+        ${isOpen ? (isEs ? "▲ Ocultar Sets" : "▲ Hide Sets") : (isEs ? "Ver Sets" : "View Sets")}
+      </button>
+    </div>`;
+    const sheetHtml = isOpen ? renderGraphicalOtsSheetHtml(mons, isEs) : "";
+    box.innerHTML = stripHtml + toolbarHtml + sheetHtml;
+    box.querySelectorAll(`[data-ll-toggle-sets="${side}"]`).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.leadLab.expandedSets[side] = !state.leadLab.expandedSets[side];
+        renderLeadLabRosterPreview(side);
+      });
+    });
   }
 
   function populateLeadLabRosterSelects() {
@@ -4247,17 +7426,19 @@
         ? buildGroupedOptions(
             ownRows,
             rivalRows,
-            isEs ? "🏠 Mis Equipos" : "🏠 Own Teams",
-            isEs ? "🛡 Equipos Rivales" : "🛡 Rival Teams"
+            isEs ? "Mis Equipos" : "Own Teams",
+            isEs ? "Equipos Rivales" : "Rival Teams"
           )
         : buildGroupedOptions(
             rivalRows,
             ownRows,
-            isEs ? "🛡 Equipos Rivales (Showdown / Scout)" : "🛡 Rival Teams (Showdown / Scout)",
-            isEs ? "🏠 Mis Equipos" : "🏠 Own Teams"
+            isEs ? "Equipos Rivales (Showdown / Scout)" : "Rival Teams (Showdown / Scout)",
+            isEs ? "Mis Equipos" : "Own Teams"
           );
       if (prev && rosters.some((r) => r.roster_id === prev)) {
         sel.value = prev;
+      } else if (isT1 && state.activeTeamRosterId && rosters.some((r) => r.roster_id === state.activeTeamRosterId)) {
+        sel.value = state.activeTeamRosterId;
       } else if (isT1 && ownRows.length) {
         sel.value = ownRows[0].roster_id;
       } else if (!isT1 && rivalRows.length) {
@@ -4309,7 +7490,7 @@
     if ($("lbl-ll-launch")) {
       $("lbl-ll-launch").textContent = ll.running
         ? (isEs ? "Simulando..." : "Simulating...")
-        : (isEs ? "Simular 90×90 Leads →" : "Run 90×90 Lead Nash →");
+        : (isEs ? "Simular 90×90 Leads →" : "Simulate 90×90 Leads →");
     }
   }
 
@@ -4325,7 +7506,10 @@
     const isEs = state.lang === "es";
     panel.style.display = "block";
     if ($("ll-t2-solver-badge")) {
-      $("ll-t2-solver-badge").textContent = `${inf.games_pooled > 1 ? `Bo3 (${inf.games_pooled}G)` : "Bo1"} · OTS 66-SP`;
+      const gLbl = inf.games_pooled > 1 ? `Bo3 (${inf.games_pooled}G)` : "Bo1";
+      $("ll-t2-solver-badge").textContent = inf.closed_sheet_inferred
+        ? (isEs ? `${gLbl} · Sin OTS` : `${gLbl} · Closed-Sheet`)
+        : `${gLbl} · OTS 66-SP`;
     }
     if ($("ll-t2-solver-sub")) {
       $("ll-t2-solver-sub").textContent = `${inf.total_smogon_calcs} calcs · ${inf.elapsed_ms}ms`;
@@ -4343,7 +7527,7 @@
           const b = (m.bounds && m.bounds[sk]) || { min_sp: 0, max_sp: 32, locked: false, status: "unobserved", evidence: [] };
           const curVal = Number(spObj[sk] || 0);
           const l50 = calcChampionsL50Stat(sk, (m.base_stats || {})[sk], curVal, m.nature);
-          const pillTxt = b.locked ? `🔒 ${b.min_sp}` : b.status === "bounded" ? `${b.min_sp}..${b.max_sp}` : (isEs ? "Libre" : "Open");
+          const pillTxt = b.locked ? `LOCK ${b.min_sp}` : b.status === "bounded" ? `${b.min_sp}..${b.max_sp}` : (isEs ? "Libre" : "Open");
           const leftPct = (b.min_sp / 32.0) * 100.0;
           const widthPct = b.locked ? 4.0 : Math.max(3.0, ((b.max_sp - b.min_sp) / 32.0) * 100.0);
           return `<div class="sp-stat-row">
@@ -4390,21 +7574,8 @@
         const mon = state.leadLab.t2Inference.pokemon[mIdx];
         const curObj = state.leadLab.t2UserSpreads[spName];
         if (!mon || !curObj) return;
-        let rawV = parseInt(inp.value, 10);
-        let clamped = Math.max(minSp, Math.min(maxSp, rawV));
-        const otherSum = STAT_KEYS.reduce((a, k) => a + (k === sk ? 0 : Number(curObj[k] || 0)), 0);
-        clamped = Math.min(clamped, Math.max(minSp, Math.min(maxSp, 66 - otherSum)));
-        if (clamped !== rawV) inp.value = String(clamped);
-        curObj[sk] = clamped;
-        const l50 = calcChampionsL50Stat(sk, (mon.base_stats || {})[sk], clamped, mon.nature);
-        if ($(`ll-sp-val-${mIdx}-${sk}`)) $(`ll-sp-val-${mIdx}-${sk}`).textContent = `${clamped} SP`;
-        if ($(`ll-sp-l50-${mIdx}-${sk}`)) $(`ll-sp-l50-${mIdx}-${sk}`).textContent = `(${l50})`;
-        const totSp = STAT_KEYS.reduce((a, k) => a + Number(curObj[k] || 0), 0);
-        const bp = $(`ll-sp-budget-${mIdx}`);
-        if (bp) {
-          bp.className = `sp-budget-pill ${totSp === 66 ? "ok" : "warn"}`;
-          bp.textContent = totSp === 66 ? "66 / 66 SP" : `${totSp}/66`;
-        }
+        const rawV = parseInt(inp.value, 10);
+        applyClamped66SpSliderMove(list, ".ll-sp-range", "ll-sp", mIdx, mon, curObj, sk, rawV, minSp, maxSp);
       });
     });
   }
@@ -4470,7 +7641,7 @@
     td.title = `v*=${sc >= 0 ? "+" : ""}${sc.toFixed(3)} | T1 Back: ${(cellEv.best_t1_bench || []).join(" + ")} | ${cellEv.t1_opening || ""}`;
   }
 
-  function renderLeadLabPodium(res) {
+  function renderLeadLabPodium(res, opts) {
     const grid = $("ll-podium-grid");
     const t1List = $("ll-t1-podium-list");
     const t2List = $("ll-t2-counter-list");
@@ -4482,11 +7653,17 @@
 
     const llBetaHost = $("ll-beta-bar");
     if (llBetaHost) {
-      llBetaHost.innerHTML = renderQreBetaControlHtml("lead-lab");
-      bindQreBetaControl(llBetaHost, () => {
-        renderLeadLabPodium(res);
-        if (state.turnResults[state.currentTurn]) renderTurnPanel(state.turnResults[state.currentTurn]);
-      });
+      if (opts && opts.preserveBetaBar && llBetaHost.querySelector(".qre-beta-slider")) {
+        syncQreBetaBarInPlace(llBetaHost, state.qreBeta);
+      } else {
+        llBetaHost.innerHTML = renderQreBetaControlHtml("lead-lab");
+        bindQreBetaControl(llBetaHost, (evOpts) => {
+          renderLeadLabPodium(res, { preserveBetaBar: !!(evOpts && evOpts.fromDrag) });
+          if (state.turnResults[state.currentTurn]) {
+            renderTurnPanel(state.turnResults[state.currentTurn]);
+          }
+        });
+      }
     }
 
     const llLiveQre = getLeadLabLiveQre(res);
@@ -4696,13 +7873,13 @@
     }
     if ($("lbl-ll-playbook-title")) {
       $("lbl-ll-playbook-title").textContent = isEs
-        ? "📋 Playbook Turno 1: Tus Leads vs. Leads del Rival"
-        : "📋 Turn-1 Playbook Matrix: Your Leads vs. Opponent Leads";
+        ? "Playbook Turno 1: Tus Leads vs. Leads del Rival"
+        : "Turn-1 Playbook Matrix: Your Leads vs. Opponent Leads";
     }
     if ($("lbl-ll-deep-batch")) {
       $("lbl-ll-deep-batch").textContent = isEs
         ? `Auditar K=128 Todos (${pairs.length} pares)`
-        : `Deep Audit K=128 All (${pairs.length} pairs)`;
+        : `Audit K=128 All (${pairs.length} pairs)`;
     }
 
     const selHint = mode === "by_mine"
@@ -4740,7 +7917,7 @@
         // Prefer unpruned K=128 Deep Audit top actions when available, otherwise persisted Top-3 Turn-1 plays
         let playsHtml = "";
         if (cachedAudit && cachedAudit.top_actions && cachedAudit.top_actions.length) {
-          playsHtml = `<div class="ll-pb-deep-tag">⚡ ${isEs ? "Auditoría K=128 Sin Poda" : "Unpruned K=128 Deep Audit"}</div>` +
+          playsHtml = `<div class="ll-pb-deep-tag">${isEs ? "Auditoría K=128 Sin Poda" : "Unpruned K=128 Deep Audit"}</div>` +
             cachedAudit.top_actions
               .slice(0, 3)
               .map(
@@ -4765,7 +7942,7 @@
         }
 
         const badgeCache = hasVaultCache
-          ? `<span class="cyber-pill cyan-pill" style="font-size:10px;padding:1px 6px">⚡ K=128</span>`
+          ? `<span class="cyber-pill cyan-pill" style="font-size:10px;padding:1px 6px">K=128</span>`
           : "";
         return `<article class="ll-pb-card ${isSel ? "selected" : ""}" data-pb-idx="${idx}">
           <div class="ll-pb-card-head">
@@ -4911,7 +8088,7 @@
                   ? "has-deep-cache"
                   : "";
               const cacheTip = cachedCls
-                ? (isEs ? " · ⚡ Auditoría K=128 en Vault" : " · ⚡ Cached K=128 Deep Audit")
+                ? (isEs ? " · Auditoría K=128 en Vault" : " · Cached K=128 Deep Audit")
                 : "";
               return `<td class="ll-hm-cell ready ${selCls} ${cachedCls}" title="v*=${val >= 0 ? "+" : ""}${val.toFixed(3)}${cacheTip}" style="background:${scoreCellBg(val)};color:${scoreTextColor(val)}" data-sb1="${rIdx}" data-sb2="${cIdx}">${val >= 0 ? "+" : ""}${val.toFixed(2)}</td>`;
             })
@@ -5003,7 +8180,7 @@
       ) {
         const reqSeq = ++state.leadLab.deepAuditReqSeq;
         deepBox.style.display = "flex";
-        deepBox.innerHTML = `<span class="muted-xs">⚡ ${isEs ? "Cargando auditoría profunda K=128 guardada en Vault..." : "Loading cached K=128 deep audit from Vault..."}</span>`;
+        deepBox.innerHTML = `<span class="muted-xs">${isEs ? "Cargando auditoría profunda K=128 guardada en Vault..." : "Loading cached K=128 deep audit from Vault..."}</span>`;
         fetch("/api/lead-lab/deep-turn1", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -5068,7 +8245,7 @@
           b.tag === "8_Pillar_Equity_Attribution")
     );
     const cacheBadge = audit.from_vault_cache
-      ? `<span class="cyber-pill cyan-pill">⚡ ${isEs ? "En Vault" : "Vault Cache"}</span>`
+      ? `<span class="cyber-pill cyan-pill">${isEs ? "En Vault" : "Vault Cache"}</span>`
       : "";
     const mixLbl = isSci ? "Nash" : "Mix";
     const scoreLbl = isSci ? "EV" : (isEs ? "Vent." : "Score");
@@ -5084,7 +8261,7 @@
     deepBox.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <strong style="color:#fde047">⚡ ${isEs ? "Auditoría Profunda Turno 1 (Sin Poda)" : "Deep Unpruned Turn-1 Audit"}</strong>
+          <strong style="color:#fde047">${isEs ? "Auditoría Profunda Turno 1 (Sin Poda)" : "Deep Unpruned Turn-1 Audit"}</strong>
           ${cacheBadge}
         </div>
         <span class="muted-xs">[${(audit.matrix_shape || []).join("×")}] · K=${audit.num_mc} · ${audit.elapsed_s}s</span>
@@ -5130,11 +8307,11 @@
     const v = Number(hit.global_nash_value || 0);
     const vStr = `${v >= 0 ? "+" : ""}${v.toFixed(3)}`;
     const outPill = hit.is_outdated
-      ? `<span class="cyber-pill gold-pill">⚠ ${isEs ? "Equity anterior" : "Outdated Equity"} (${escapeHtml(hit.engine_version)})</span>`
-      : `<span class="cyber-pill cyan-pill">⚡ ${isEs ? "En Vault" : "In Vault"}</span>`;
+      ? `<span class="cyber-pill gold-pill">${UI_ICONS.alert} ${isEs ? "Equity anterior" : "Outdated Equity"} (${escapeHtml(hit.engine_version)})</span>`
+      : `<span class="cyber-pill cyan-pill">${isEs ? "En Vault" : "In Vault"}</span>`;
     const deepTxt =
       hit.cached_deep_audit_count > 0
-        ? ` · ⚡ ${hit.cached_deep_audit_count} ${isEs ? "auditorías K=128" : "K=128 audits"}`
+        ? ` · ${hit.cached_deep_audit_count} ${isEs ? "auditorías K=128" : "K=128 audits"}`
         : "";
     bar.classList.toggle("outdated", Boolean(hit.is_outdated));
     bar.style.display = "flex";
@@ -5145,10 +8322,10 @@
       <span class="muted-xs">${escapeHtml(hit.preset)} · ${hit.elapsed_s}s${deepTxt}</span>
     `;
     if ($("btn-ll-cache-load")) {
-      $("btn-ll-cache-load").textContent = isEs ? "⚡ Cargar al Instante" : "⚡ Load Instantly";
+      $("btn-ll-cache-load").textContent = isEs ? "Cargar al Instante" : "Load Instantly";
     }
     if ($("btn-ll-cache-rerun")) {
-      $("btn-ll-cache-rerun").textContent = isEs ? "↻ Recalcular" : "↻ Recompute";
+      $("btn-ll-cache-rerun").innerHTML = `${UI_ICONS.refresh} ${isEs ? "Recalcular" : "Recompute"}`;
     }
   }
 
@@ -5252,8 +8429,8 @@
     if (isFromVault && $("ll-status-msg")) {
       const gv = Number(fullRes.global_game_value || 0);
       $("ll-status-msg").textContent = isEs
-        ? `⚡ Cargado desde Matchup Vault (${fullRes.t1_label} vs ${fullRes.t2_label} · v*=${gv >= 0 ? "+" : ""}${gv.toFixed(3)} · ${fullRes.preset}).`
-        : `⚡ Loaded instantly from Matchup Vault (${fullRes.t1_label} vs ${fullRes.t2_label} · v*=${gv >= 0 ? "+" : ""}${gv.toFixed(3)} · ${fullRes.preset}).`;
+        ? `Cargado desde Matchup Vault (${fullRes.t1_label} vs ${fullRes.t2_label} · v*=${gv >= 0 ? "+" : ""}${gv.toFixed(3)} · ${fullRes.preset}).`
+        : `Loaded instantly from Matchup Vault (${fullRes.t1_label} vs ${fullRes.t2_label} · v*=${gv >= 0 ? "+" : ""}${gv.toFixed(3)} · ${fullRes.preset}).`;
     }
   }
 
@@ -5355,14 +8532,14 @@
         const top1Names = [].concat(top1.lead_species || [], top1.bench_species || []);
         const top1Label = top1Names.length ? `${top1Names.slice(0, 2).join("+")} [${top1Names.slice(2).join("/")}] ${top1Pct}` : "";
         const outBadge = r.is_outdated
-          ? `<span class="cyber-pill gold-pill" title="Computed with an older equity model">⚠ ${isEs ? "Equity anterior" : "Outdated Equity"}</span>`
+          ? `<span class="cyber-pill gold-pill" title="Computed with an older equity model">${UI_ICONS.alert} ${isEs ? "Equity anterior" : "Outdated Equity"}</span>`
           : "";
         const deepBadge =
           r.cached_deep_audit_count > 0
-            ? `<span class="cyber-pill cyan-pill">⚡ ${r.cached_deep_audit_count}</span>`
+            ? `<span class="cyber-pill cyan-pill">${r.cached_deep_audit_count}</span>`
             : "";
         const tagHtml = r.tags
-          ? `<span class="ll-vault-tag-pill">🏷 ${escapeHtml(r.tags)}</span>`
+          ? `<span class="ll-vault-tag-pill">${escapeHtml(r.tags)}</span>`
           : "";
         return `<div class="ll-vault-row" data-run-id="${escapeHtml(r.run_id)}">
           <div class="ll-vault-row-main">
@@ -5382,9 +8559,9 @@
           </div>
           <div class="ll-vault-row-actions">
             <button class="btn btn-greatball btn-xs ll-v-load" data-run-id="${escapeHtml(r.run_id)}" type="button">${isEs ? "Cargar" : "Load"}</button>
-            <button class="btn btn-ghost btn-xs ll-v-tag" data-run-id="${escapeHtml(r.run_id)}" data-tags="${escapeHtml(r.tags || "")}" type="button">🏷 ${isEs ? "Etiqueta" : "Tag"}</button>
-            <button class="btn btn-ghost btn-xs ll-v-rerun" data-run-id="${escapeHtml(r.run_id)}" type="button">↻</button>
-            <button class="btn btn-danger btn-xs ll-v-del" data-run-id="${escapeHtml(r.run_id)}" type="button">🗑</button>
+            <button class="btn btn-ghost btn-xs ll-v-tag" data-run-id="${escapeHtml(r.run_id)}" data-tags="${escapeHtml(r.tags || "")}" type="button">${isEs ? "Etiqueta" : "Tag"}</button>
+            <button class="btn btn-ghost btn-xs ll-v-rerun" data-run-id="${escapeHtml(r.run_id)}" type="button">${UI_ICONS.refresh}</button>
+            <button class="btn btn-danger btn-xs ll-v-del" data-run-id="${escapeHtml(r.run_id)}" type="button">&times;</button>
           </div>
         </div>`;
       })
@@ -5453,7 +8630,7 @@
         const hwShort = w.hardware_device ? ` · ${w.hardware_device}` : "";
         const cntTxt = `${Number(w.count || 0)} ${isEs ? "celdas" : "cells"}`;
         const cellTxt = w.done
-          ? `${cntTxt} ✓`
+          ? `${cntTxt} OK`
           : `(${w.l1 + 1},${w.l2 + 1}) · ${cntTxt}`;
         return `<span class="worker-chip ${cls} ${doneCls}"><strong>${escapeHtml(w.worker)}</strong><span>${escapeHtml(hwShort)}</span><span>→ ${escapeHtml(cellTxt)}</span></span>`;
       })
@@ -5513,11 +8690,12 @@
     if ($("ll-status-dot")) $("ll-status-dot").className = "status-dot running";
     renderLeadLabWorkersStrip({});
     clearLeadLabCli();
+    const regLblLead = (state.activeRegulation || "reg_md") === "reg_mc" ? "Reg M-C" : "Reg M-D";
     appendLeadLabCli(
       "INIT",
       isEs
-        ? `Validando 66-SP y precompilando tensores Reg M-C (preset=${preset} · modo=${computeMode.toUpperCase()})...`
-        : `Validating 66-SP spreads & pre-compiling Reg M-C tensors (preset=${preset} · mode=${computeMode.toUpperCase()})...`
+        ? `Validando 66-SP y precompilando tensores ${regLblLead} (preset=${preset} · modo=${computeMode.toUpperCase()})...`
+        : `Validating 66-SP spreads & pre-compiling ${regLblLead} tensors (preset=${preset} · mode=${computeMode.toUpperCase()})...`
     );
     if (statusEl) {
       statusEl.textContent = isEs ? "Validando equipos 66-SP y compilando tensores..." : "Validating 66-SP teams & pre-compiling tensors...";
@@ -5576,6 +8754,17 @@
       const es = new EventSource(`/api/lead-lab/stream?job_id=${encodeURIComponent(meta.job_id)}`);
       ll.activeStream = es;
 
+      es.addEventListener("phase", (ev) => {
+        try {
+          const p = JSON.parse(ev.data);
+          if (p.phase === "saving" && $("ll-progress-text")) {
+            $("ll-progress-text").textContent = isEs
+              ? "Guardando matriz 90×90 en Lead Vault y calculando equilibrios globales..."
+              : "Saving 90×90 matrix to Lead Vault and solving global equilibria...";
+          }
+        } catch (_) {}
+      });
+
       es.addEventListener("cell", (ev) => {
         const d = JSON.parse(ev.data);
         updateLeadLabHeatmapCell(d);
@@ -5594,11 +8783,11 @@
         });
         renderLeadLabWorkersStrip(llWorkersLive);
 
-        const pct = Math.min(100, (Number(d.completed || 0) / Math.max(1, Number(d.total || 225))) * 100);
+        const pct = Math.min(100, (Number(d.completed || 0) / Math.max(1, Number(d.total || UI_CONFIG.DEFAULT_LEAD_PAIRS))) * 100);
         const modesPerCell =
           meta.total_lead_pairs > 0
             ? Math.round((meta.num_t1_modes * meta.num_t2_modes) / meta.total_lead_pairs)
-            : 36;
+            : UI_CONFIG.DEFAULT_MODES_PER_CELL;
         const modesDone = Number(d.completed || 0) * modesPerCell;
         const modesTotal = meta.num_t1_modes * meta.num_t2_modes;
         const wTag = d.compute_worker ? `[${d.compute_worker}] ` : "";
@@ -5835,19 +9024,39 @@
       scheduleLeadLabCacheLookup(100);
     };
   }
+  async function loadLeadLabScoutFiles(fileList) {
+    const files = Array.from(fileList || []).slice(0, 3);
+    if (!files.length) return;
+    const loaded = [];
+    for (const f of files) {
+      loaded.push({ filename: f.name, raw_input: await f.text() });
+    }
+    state.leadLab.scoutReplays = loaded;
+    if ($("ll-scout-files-label")) {
+      $("ll-scout-files-label").textContent = loaded.map((x) => x.filename).join(" · ");
+    }
+    updateLeadLabControlsUI();
+  }
   if ($("ll-scout-file-input")) {
     $("ll-scout-file-input").onchange = async (ev) => {
-      const files = Array.from(ev.target.files || []).slice(0, 3);
-      const loaded = [];
-      for (const f of files) {
-        loaded.push({ filename: f.name, raw_input: await f.text() });
-      }
-      state.leadLab.scoutReplays = loaded;
-      if ($("ll-scout-files-label")) {
-        $("ll-scout-files-label").textContent = loaded.map((x) => x.filename).join(" · ");
-      }
-      updateLeadLabControlsUI();
+      await loadLeadLabScoutFiles(ev.target.files);
+      ev.target.value = "";
     };
+  }
+  if ($("ll-scout-dropzone")) {
+    const llDz = $("ll-scout-dropzone");
+    llDz.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      llDz.classList.add("dragover");
+    });
+    llDz.addEventListener("dragleave", () => llDz.classList.remove("dragover"));
+    llDz.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      llDz.classList.remove("dragover");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        await loadLeadLabScoutFiles(e.dataTransfer.files);
+      }
+    });
   }
   if ($("btn-ll-t2-solve-sp")) {
     $("btn-ll-t2-solve-sp").onclick = async () => {
@@ -6051,7 +9260,7 @@
       const btn = $("btn-ll-deep-batch");
       btn.disabled = true;
       const origHtml = btn.innerHTML;
-      btn.textContent = isEs ? `⏳ Auditando ${pairs.length} pares (K=128)...` : `⏳ Auditing ${pairs.length} pairs (K=128)...`;
+      btn.textContent = isEs ? `Auditando ${pairs.length} pares (K=128)...` : `Auditing ${pairs.length} pairs (K=128)...`;
       appendLeadLabCli("DEEP", `Running batch K=128 unpruned Turn-1 audits for ${pairs.length} Playbook pairs...`, "tag-deep");
       try {
         const resp = await fetch("/api/lead-lab/deep-turn1-batch", {
@@ -6109,8 +9318,8 @@
     const isEs = state.lang === "es";
     if ($("lbl-legal-modal-title")) {
       $("lbl-legal-modal-title").textContent = isEs
-        ? "⚖ Aviso Legal, Propiedad Intelectual y Créditos de Terceros"
-        : "⚖ Legal Notice, Intellectual Property & Third-Party Credits";
+        ? "Aviso Legal, Propiedad Intelectual y Créditos de Terceros"
+        : "Legal Notice, Intellectual Property & Third-Party Credits";
     }
     const rows = [
       {
@@ -6257,7 +9466,7 @@
         `PyTorch · DuckDB · SciPy/HiGHS · NumPy · MiniRacer`;
     }
     if ($("btn-open-legal-modal")) {
-      $("btn-open-legal-modal").textContent = isEs ? "⚖ Legal y Créditos" : "⚖ Legal & Credits";
+      $("btn-open-legal-modal").textContent = isEs ? "Legal y Créditos" : "Legal & Credits";
     }
     renderLegalModalBody();
   }
@@ -6279,26 +9488,663 @@
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Guided 5-Stage VGC Training Loop, Active Team Sync & Ask Coach Q&A Drawer
+  // -------------------------------------------------------------------------
+  state.activeTeamRosterId = "";
+  state.trainingProgress = null;
+  state.coachQaMessages = [];
+  state.coachQaLoading = false;
+
+  async function refreshTrainingProgress(rosterIdOpt) {
+    try {
+      const rid = rosterIdOpt !== undefined ? rosterIdOpt : (state.activeTeamRosterId || "");
+      const q = rid ? `?roster_id=${encodeURIComponent(rid)}` : "";
+      const res = await fetch(`/api/training/progress${q}`);
+      const d = await res.json();
+      if (d && d.ok) {
+        state.trainingProgress = d;
+        if (d.active_team_roster_id) {
+          state.activeTeamRosterId = d.active_team_roster_id;
+        }
+        renderActiveTeamAndTrainingRoadmap();
+      }
+    } catch (_) {}
+  }
+
+  async function setActiveTrainingTeam(rosterId) {
+    const cleanId = String(rosterId || "").trim();
+    state.activeTeamRosterId = cleanId;
+    populatePrepRosterSelect();
+    populateLeadLabRosterSelects();
+    if (cleanId && !state.previewData && !state.selectedRosterId.t1) {
+      selectSavedRoster("t1", cleanId);
+    }
+    try {
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ active_team_roster_id: cleanId }),
+      });
+      const d = await res.json();
+      if (d && d.training_progress) {
+        state.trainingProgress = d.training_progress;
+      } else {
+        await refreshTrainingProgress(cleanId);
+      }
+    } catch (_) {
+      await refreshTrainingProgress(cleanId);
+    }
+    renderActiveTeamAndTrainingRoadmap();
+    if (state.activeStep === "team-analyzer") {
+      if ($("ta-roster-select")) $("ta-roster-select").value = cleanId;
+      runTeamAnalyzer();
+    } else if (state.activeStep === "analytics") {
+      loadAndRenderAnalytics(normalizeTeamFolderSlug(cleanId) || undefined);
+    }
+  }
+
+  function executeRecommendedTrainingTarget(target) {
+    if (target === "team-db") {
+      setStep("team-db");
+      if ($("tdb-import-drawer")) $("tdb-import-drawer").style.display = "block";
+      renderTeamDbCards();
+    } else if (target === "team-analyzer") {
+      openTeamAnalyzerView(state.activeTeamRosterId);
+    } else if (target === "prep-speed") {
+      openPrepToolsView("speed_tiers", state.activeTeamRosterId);
+    } else if (target === "prep-damage") {
+      openPrepToolsView("damage_matrix", state.activeTeamRosterId);
+    } else if (target === "lead-lab") {
+      openLeadLabView(state.activeTeamRosterId);
+    } else if (target === "bo3") {
+      openBo3CoachView();
+    } else if (target === "analytics") {
+      openAnalyticsView();
+    }
+  }
+
+  function renderActiveTeamAndTrainingRoadmap() {
+    const isEs = state.lang === "es";
+    const isSci = state.style === "scientific";
+    const rosters = (state.app && state.app.rosters) || [];
+    const ownRosters = rosters.filter((r) => (r.team_scope || "own") !== "rival");
+    const prog = state.trainingProgress || (state.app && state.app.training_progress) || null;
+
+    if (!state.activeTeamRosterId && prog && prog.active_team_roster_id) {
+      state.activeTeamRosterId = prog.active_team_roster_id;
+    } else if (!state.activeTeamRosterId && ownRosters.length) {
+      state.activeTeamRosterId = ownRosters[0].roster_id;
+    }
+
+    // 1. Sync Topbar Active Team Dropdown
+    const topSel = $("topbar-active-team-select");
+    if (topSel) {
+      if (!ownRosters.length) {
+        topSel.innerHTML = `<option value="">${isEs ? "Importar Equipo..." : "Import Team..."}</option>`;
+      } else {
+        topSel.innerHTML = ownRosters
+          .map(
+            (r) =>
+              `<option value="${escapeHtml(r.roster_id)}">${escapeHtml(r.display_name || r.roster_id)}</option>`
+          )
+          .join("");
+        if (state.activeTeamRosterId && ownRosters.some((r) => r.roster_id === state.activeTeamRosterId)) {
+          topSel.value = state.activeTeamRosterId;
+        }
+      }
+    }
+
+    // 2. First-Time Quickstart Strip
+    const qsBanner = $("home-quickstart-banner");
+    if (qsBanner) {
+      if (prog && prog.needs_quickstart) {
+        qsBanner.style.display = "block";
+        qsBanner.innerHTML = `<div class="quickstart-inner">
+          <div class="quickstart-copy">
+            <strong>${isEs ? "Inicio Rápido (1 Minuto)" : "1-Minute Quickstart"}</strong>
+            <span class="muted-xs">${
+              isEs
+                ? "Configura tu nickname de Showdown e importa tu equipo 66-SP para desbloquear auto-POV y seguimiento personalizado."
+                : "Set your Showdown nickname and import your 66-SP team to unlock automatic POV detection and per-team tracking."
+            }</span>
+          </div>
+          <div class="quickstart-actions">
+            <input type="text" id="qs-nick-input" class="prep-select-sm" value="${escapeHtml(state.showdownNicknames || "")}" placeholder="${isEs ? "Tu nickname Showdown..." : "Your Showdown nick..."}" />
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-qs-save-nick">${isEs ? "Guardar Nick" : "Save Nick"}</button>
+            <button type="button" class="btn btn-greatball btn-xs" id="btn-qs-import-team">+ ${isEs ? "Importar Equipo 66-SP" : "Import 66-SP Team"}</button>
+          </div>
+        </div>`;
+        if ($("btn-qs-save-nick")) {
+          $("btn-qs-save-nick").onclick = async () => {
+            const nv = ($("qs-nick-input") && $("qs-nick-input").value.trim()) || "";
+            state.showdownNicknames = nv;
+            if ($("setup-my-nicknames")) $("setup-my-nicknames").value = nv;
+            await fetch("/api/profile", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ showdown_nicknames: nv }),
+            });
+            await refreshTrainingProgress();
+          };
+        }
+        if ($("btn-qs-import-team")) {
+          $("btn-qs-import-team").onclick = () => executeRecommendedTrainingTarget("team-db");
+        }
+      } else {
+        qsBanner.style.display = "none";
+      }
+    }
+
+    // 3. Guided 5-Stage VGC Training Loop Roadmap
+    const roadmap = $("home-training-roadmap");
+    if (!roadmap) return;
+    const st = (prog && prog.stages) || {};
+    const s1 = st.stage_1 || {};
+    const s2 = st.stage_2 || {};
+    const s3 = st.stage_3 || {};
+    const s4 = st.stage_4 || {};
+    const s5 = st.stage_5 || {};
+    const rec = (prog && prog.recommended_next) || { stage: 1, target: "team-analyzer", key: "audit_team" };
+
+    const recLabels = {
+      import_team: isEs ? "1. Importar tu Equipo 66-SP →" : "1. Import Your 66-SP Team →",
+      audit_team: isEs ? "1. Auditar Cobertura del Equipo →" : "1. Audit Team Coverage →",
+      prep_speed: isEs ? "2. Generar Speed Tiers →" : "2. Generate Speed Tiers →",
+      prep_damage: isEs ? "2. Generar Matriz de Daño →" : "2. Generate Damage Matrix →",
+      drill_leads: isEs ? "3. Simular Leads en 90×90 Lab →" : "3. Drill Leads in 90×90 Lab →",
+      review_replay: isEs ? "4. Auditar Replay Bo1 / Bo3 →" : "4. Audit Bo1 / Bo3 Replay →",
+      track_session: isEs ? "5. Revisar Progreso en Analítica →" : "5. Review Session Analytics →",
+      fix_leads: isEs ? "Pulir Aperturas en Lead Lab →" : "Fix Weak Leads in Lead Lab →",
+      iterate_analytics: isEs ? "Ver Evolución en Analítica →" : "Inspect Session Trend →",
+    };
+
+    const spritesHtml = ((prog && prog.active_team_sprites) || [])
+      .slice(0, 6)
+      .map(
+        (m) =>
+          `<span class="rm-sprite-chip" title="${escapeHtml(m.species)}">${spritePairHtml(m.sprite_url, m.item_sprite_url, m.species, m.item)}</span>`
+      )
+      .join("");
+
+    const stagesDef = [
+      {
+        num: 1,
+        done: Boolean(s1.done),
+        target: s1.team_saved ? "team-analyzer" : "team-db",
+        title: isEs ? "Construir & Auditar" : "Build & Audit",
+        meta: s1.done
+          ? (isEs ? "Cobertura verificada" : "Coverage audited")
+          : (isEs ? "Team DB + Analizador" : "Team DB + Analyzer"),
+      },
+      {
+        num: 2,
+        done: Boolean(s2.done),
+        target: !s2.speed_done ? "prep-speed" : "prep-damage",
+        title: isEs ? "Hojas de Torneo" : "Prep Cheat Sheets",
+        meta: `${s2.speed_done ? "OK" : "--"} ${isEs ? "Vel." : "Speed"} · ${s2.damage_done ? "OK" : "--"} ${isEs ? "Daño" : "Dmg"}`,
+      },
+      {
+        num: 3,
+        done: Boolean(s3.done),
+        target: "lead-lab",
+        title: isSci ? "Nash Leads 90×90" : (isEs ? "Entrenar Leads" : "Drill Leads"),
+        meta: `${Number(s3.vault_count || 0)} ${isEs ? "en Vault" : "in Vault"}`,
+      },
+      {
+        num: 4,
+        done: Boolean(s4.done),
+        target: "bo3",
+        title: isEs ? "Jugar & Auditar" : "Play & Audit",
+        meta: `${Number(s4.matches_count || 0)} ${isEs ? "partidas" : "matches"}`,
+      },
+      {
+        num: 5,
+        done: Boolean(s5.done),
+        target: "analytics",
+        title: isEs ? "Medir & Iterar" : "Track & Iterate",
+        meta:
+          s5.avg_accuracy_pct != null
+            ? `${Number(s5.avg_accuracy_pct).toFixed(0)}% ${isSci ? "Nash" : (isEs ? "Prec." : "Acc.")}`
+            : (isEs ? "Meta: 3+ partidas" : "Goal: 3+ games"),
+      },
+    ];
+
+    roadmap.innerHTML = `
+      <div class="rm-header">
+        <div class="rm-header-left">
+          <span class="cyber-pill cyan-pill">${isEs ? "CICLO DE ENTRENAMIENTO VGC" : "GUIDED VGC TRAINING LOOP"}</span>
+          <strong class="rm-team-label">${escapeHtml((prog && prog.active_team_name) || (isEs ? "Selecciona tu equipo" : "Select your team"))}</strong>
+          <div class="rm-sprites-row">${spritesHtml}</div>
+        </div>
+        <div class="rm-header-right">
+          <button type="button" class="btn btn-ghost btn-xs" id="btn-rm-ask-coach">${isEs ? "Preguntar a Coach Porygon" : "Ask Coach Porygon"}</button>
+          <button type="button" class="btn btn-greatball btn-sm" id="btn-rm-next-action">${escapeHtml(recLabels[rec.key] || recLabels.audit_team)}</button>
+        </div>
+      </div>
+      <div class="rm-stages-grid">
+        ${stagesDef
+          .map(
+            (stItem) => `<button type="button" class="rm-stage-card ${stItem.done ? "done" : ""} ${rec.stage === stItem.num ? "recommended" : ""}" data-rm-target="${stItem.target}">
+              <div class="rm-stage-top">
+                <span class="rm-stage-num">${stItem.done ? UI_ICONS.check : stItem.num}</span>
+                <span class="rm-stage-title">${escapeHtml(stItem.title)}</span>
+              </div>
+              <div class="rm-stage-meta">${escapeHtml(stItem.meta)}</div>
+            </button>`
+          )
+          .join("")}
+      </div>
+    `;
+
+    const nextBtn = $("btn-rm-next-action");
+    if (nextBtn) nextBtn.onclick = () => executeRecommendedTrainingTarget(rec.target);
+    const askBtn = $("btn-rm-ask-coach");
+    if (askBtn) askBtn.onclick = () => openCoachQaModal();
+    roadmap.querySelectorAll("[data-rm-target]").forEach((btn) => {
+      btn.addEventListener("click", () => executeRecommendedTrainingTarget(btn.dataset.rmTarget));
+    });
+  }
+
+  function renderCoachQaContextAndStarters() {
+    const isEs = state.lang === "es";
+    const ctxEl = $("qa-context-strip");
+    const stRow = $("qa-starters-row");
+    const feedEl = $("qa-chat-feed");
+    const scopeVal = ($("qa-scope-select") && $("qa-scope-select").value) || "all";
+    const prog = state.trainingProgress || (state.app && state.app.training_progress) || {};
+    const s3 = (prog.stages && prog.stages.stage_3) || {};
+    const s5 = (prog.stages && prog.stages.stage_5) || {};
+    const inReview = state.activeStep === "review" && state.turnResults && state.turnResults[state.currentTurn];
+    const regName = (state.activeRegulation || "reg_md") === "reg_mc" ? "Reg M-C" : "Reg M-D";
+
+    if (ctxEl) {
+      ctxEl.innerHTML = [
+        `<span class="tag-solver">DuckDB SQL · ${escapeHtml(regName)}</span>`,
+        scopeVal === "all"
+          ? `<span class="tag-neutral">${isEs ? "Pokédex + Meta + Todos los Equipos" : "Pokédex + Meta + All Teams"}</span>`
+          : `<span class="tag-neutral">${escapeHtml(prog.active_team_name || (isEs ? "Equipo Activo" : "Active Team"))}</span>`,
+        `<span class="tag-neutral">${Number(s5.matches_count || 0)} ${isEs ? "partidas" : "matches"} · ${Number(s3.vault_count || 0)} Vault</span>`,
+        inReview ? `<span class="tag-solver">${isEs ? `Turno ${state.currentTurn} en vista` : `Turn ${state.currentTurn} in view`}</span>` : "",
+      ]
+        .filter(Boolean)
+        .join("");
+    }
+
+    if (stRow) {
+      const starters = inReview
+        ? (isEs
+            ? [
+                `¿Por qué mi línea en Turno ${state.currentTurn} perdió o ganó ventaja?`,
+                "Compara stats y uso en DuckDB de los Pokémon en mesa",
+                "¿Cuál es mi mejor par de leads registrado en telemetría?",
+                "¿Qué ajuste de spread o cobertura mejora este matchup?",
+              ]
+            : [
+                `Why did my Turn ${state.currentTurn} play gain or lose value?`,
+                "Query DuckDB stats and meta items for the active Pokémon",
+                "What is my strongest logged lead pair across telemetry?",
+                "What spread or move adjustment improves this matchup?",
+              ])
+        : (isEs
+            ? [
+                "Top 8 Pokémon con mayor uso en torneos según DuckDB",
+                "Compara todos mis equipos guardados en Team DB",
+                "Stats Nivel 50 y mejores objetos para Regieleki e Incineroar",
+                "Resume mi rendimiento global en Bo1 CTS y Bo3 OTS",
+              ]
+            : [
+                "Top 8 highest-usage tournament Pokémon in DuckDB",
+                "Compare all my saved rosters in Team DB",
+                "Lv.50 speed ranges and top DuckDB items for Regieleki and Incineroar",
+                "Summarize my overall Bo1 CTS and Bo3 OTS telemetry",
+              ]);
+      stRow.innerHTML = starters
+        .map(
+          (qTxt) =>
+            `<button type="button" class="btn btn-ghost btn-xs qa-starter-chip" data-qa-q="${escapeHtml(qTxt)}">${escapeHtml(qTxt)}</button>`
+        )
+        .join("");
+      stRow.querySelectorAll("[data-qa-q]").forEach((btn) => {
+        btn.onclick = () => askCoachPorygonQuestion(btn.dataset.qaQ);
+      });
+    }
+
+    if (feedEl && !state.coachQaMessages.length) {
+      feedEl.innerHTML = `<div class="muted-xs qa-empty-hint">${
+        isEs
+          ? "Chat VGC de propósito general conectado a DuckDB (Pokédex, movimientos, meta de torneos, todos tus equipos y telemetría)."
+          : "General-purpose VGC chat connected live to DuckDB (Pokédex, moves, tournament meta, all saved teams, and match telemetry)."
+      }</div>`;
+    }
+  }
+
+  function renderCoachQaFeed() {
+    const feedEl = $("qa-chat-feed");
+    const stRow = $("qa-starters-row");
+    if (!feedEl) return;
+    const isEs = state.lang === "es";
+    if (stRow) {
+      stRow.style.display = state.coachQaMessages.length > 0 ? "none" : "flex";
+    }
+    if (!state.coachQaMessages.length && !state.coachQaLoading) {
+      renderCoachQaContextAndStarters();
+      return;
+    }
+    const msgsHtml = state.coachQaMessages
+      .map((m) => {
+        if (m.role === "user") {
+          return `<div class="qa-msg qa-msg-user"><div class="qa-msg-bubble">${escapeHtml(m.text)}</div></div>`;
+        }
+        const srcBadge =
+          m.source === "local_llm"
+            ? `${escapeHtml(m.model || "Ollama")}`
+            : isEs
+              ? "DuckDB Directo (Sin LLM)"
+              : "Direct DuckDB (Offline)";
+        const sqlCnt = Array.isArray(m.sqlQueries) ? m.sqlQueries.length : 0;
+        const sqlPill = sqlCnt > 0 ? `<span class="qa-sql-badge">SQL · ${sqlCnt}</span>` : "";
+        return `<div class="qa-msg qa-msg-coach">
+          <div class="qa-msg-meta"><span>${srcBadge}</span>${sqlPill}</div>
+          <div class="qa-msg-bubble">${formatStructuredMarkdownHtml(m.text)}</div>
+        </div>`;
+      })
+      .join("");
+    const thinkingHtml = state.coachQaLoading
+      ? `<div class="qa-msg qa-msg-coach">
+          <div class="qa-msg-meta"><span>Coach Porygon</span></div>
+          <div class="qa-msg-bubble">
+            <span class="qa-thinking-bubble">
+              <span class="qa-pulse-dots"><span></span><span></span><span></span></span>
+              ${isEs ? "Consultando DuckDB y preparando respuesta..." : "Querying DuckDB and composing answer..."}
+            </span>
+          </div>
+        </div>`
+      : "";
+    feedEl.innerHTML = msgsHtml + thinkingHtml;
+    feedEl.scrollTop = feedEl.scrollHeight;
+  }
+
+  function openCoachQaModal() {
+    renderCoachQaContextAndStarters();
+    renderCoachQaFeed();
+    if ($("coach-qa-modal")) $("coach-qa-modal").style.display = "flex";
+    if ($("qa-question-input")) $("qa-question-input").focus();
+  }
+
+  function closeCoachQaModal() {
+    if ($("coach-qa-modal")) $("coach-qa-modal").style.display = "none";
+  }
+
+  async function askCoachPorygonQuestion(qOverride) {
+    if (state.coachQaLoading) return;
+    const inp = $("qa-question-input");
+    const qText = String(qOverride !== undefined ? qOverride : (inp ? inp.value : "")).trim();
+    if (!qText) return;
+    if (inp && qOverride === undefined) inp.value = "";
+
+    const priorHistory = state.coachQaMessages
+      .filter((m) => !m.isError)
+      .slice(-8)
+      .map((m) => ({
+        role: m.role === "coach" ? "assistant" : "user",
+        content: m.text,
+      }));
+    const scopeVal = ($("qa-scope-select") && $("qa-scope-select").value) || "all";
+
+    state.coachQaLoading = true;
+    state.coachQaMessages.push({ role: "user", text: qText });
+    renderCoachQaFeed();
+    const sendBtn = $("btn-qa-send");
+    if (sendBtn) sendBtn.disabled = true;
+
+    const activeTurn =
+      state.activeStep === "review" && state.turnResults && state.turnResults[state.currentTurn]
+        ? state.turnResults[state.currentTurn]
+        : null;
+    try {
+      const res = await fetch("/api/coach/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: qText,
+          roster_id: state.activeTeamRosterId || null,
+          turn_data: activeTurn,
+          history: priorHistory,
+          scope: scopeVal,
+          lang: state.lang,
+          style: state.style,
+          model: state.llmModel || null,
+          endpoint: state.llmEndpoint || null,
+          allow_fallback: true,
+        }),
+      });
+      const d = await res.json();
+      if (d && d.ok) {
+        state.coachQaMessages.push({
+          role: "coach",
+          text: d.answer || "",
+          source: d.source || "deterministic_fallback",
+          model: d.model || "",
+          sqlQueries: d.sql_queries || [],
+        });
+        if ($("qa-source-badge")) {
+          $("qa-source-badge").textContent = d.source === "local_llm" ? `Ollama · ${d.model || ""}` : "DuckDB Direct";
+        }
+      } else {
+        state.coachQaMessages.push({
+          role: "coach",
+          text: `Error: ${(d && d.error) || "Failed"}`,
+          source: "deterministic_fallback",
+          isError: true,
+        });
+      }
+    } catch (err) {
+      state.coachQaMessages.push({
+        role: "coach",
+        text: `Error: ${String(err)}`,
+        source: "deterministic_fallback",
+        isError: true,
+      });
+    } finally {
+      state.coachQaLoading = false;
+      if (sendBtn) sendBtn.disabled = false;
+      renderCoachQaFeed();
+    }
+  }
+
+  if ($("topbar-active-team-select")) {
+    $("topbar-active-team-select").onchange = (e) => setActiveTrainingTeam(e.target.value);
+  }
+  if ($("analytics-mode-tabs")) {
+    $("analytics-mode-tabs").querySelectorAll("[data-an-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.analyticsModeFilter = btn.dataset.anMode || "all";
+        loadAndRenderAnalytics();
+      });
+    });
+  }
+  if ($("btn-open-coach-qa")) $("btn-open-coach-qa").onclick = () => openCoachQaModal();
+  if ($("btn-review-ask-coach")) $("btn-review-ask-coach").onclick = () => openCoachQaModal();
+  if ($("btn-analytics-ask-coach")) $("btn-analytics-ask-coach").onclick = () => openCoachQaModal();
+  if ($("btn-close-qa-modal")) $("btn-close-qa-modal").onclick = closeCoachQaModal;
+  if ($("qa-scope-select")) {
+    $("qa-scope-select").onchange = () => renderCoachQaContextAndStarters();
+  }
+  if ($("btn-qa-clear")) {
+    $("btn-qa-clear").onclick = () => {
+      state.coachQaMessages = [];
+      renderCoachQaContextAndStarters();
+      renderCoachQaFeed();
+    };
+  }
+  if ($("btn-qa-expand") && $("qa-drawer-card")) {
+    $("btn-qa-expand").onclick = () => {
+      const card = $("qa-drawer-card");
+      card.style.removeProperty("--qa-drawer-w");
+      card.classList.toggle("qa-wide");
+    };
+  }
+  if ($("qa-resize-handle") && $("qa-drawer-card")) {
+    const handle = $("qa-resize-handle");
+    const drawer = $("qa-drawer-card");
+    handle.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      handle.classList.add("dragging");
+      drawer.classList.remove("qa-wide");
+      const onMove = (mvEv) => {
+        const nextW = Math.max(340, Math.min(860, window.innerWidth - mvEv.clientX));
+        drawer.style.setProperty("--qa-drawer-w", `${nextW}px`);
+      };
+      const onUp = () => {
+        handle.classList.remove("dragging");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+  if ($("coach-qa-modal")) {
+    $("coach-qa-modal").onclick = (ev) => {
+      if (ev.target === $("coach-qa-modal")) closeCoachQaModal();
+    };
+  }
+  if ($("btn-qa-send")) $("btn-qa-send").onclick = () => askCoachPorygonQuestion();
+  if ($("qa-question-input")) {
+    $("qa-question-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        askCoachPorygonQuestion();
+      }
+    });
+  }
+
+  // Review -> Lead Lab 90×90 & Analytics Cross-Tool Bridges
+  if ($("btn-review-drill-lead-lab")) {
+    $("btn-review-drill-lead-lab").onclick = () => {
+      const t1Id = state.selectedRosterId.t1 || state.activeTeamRosterId || "";
+      const oppPaste =
+        buildCurrentT2InferredPaste() ||
+        ($("t2-paste-input") && $("t2-paste-input").value.trim()) ||
+        "";
+      openLeadLabView(t1Id, oppPaste);
+    };
+  }
+  if ($("btn-review-open-analytics")) {
+    $("btn-review-open-analytics").onclick = () => {
+      const tf =
+        ($("telemetry-team-select") && $("telemetry-team-select").value) ||
+        (state.selectedRosterId.t1 ? normalizeTeamFolderSlug(state.selectedRosterId.t1) : "") ||
+        undefined;
+      openAnalyticsView(tf);
+    };
+  }
+
+  if ($("btn-close-llm-modal")) $("btn-close-llm-modal").onclick = closeLlmModal;
+  if ($("llm-modal")) {
+    $("llm-modal").onclick = (ev) => {
+      if (ev.target === $("llm-modal")) closeLlmModal();
+    };
+  }
+  if ($("llm-model-select")) {
+    $("llm-model-select").onchange = () => {
+      if ($("llm-model-custom")) $("llm-model-custom").value = $("llm-model-select").value || "";
+    };
+  }
+  if ($("btn-llm-save")) $("btn-llm-save").onclick = saveLlmSettings;
+  if ($("btn-llm-test")) $("btn-llm-test").onclick = testLlmConnection;
+  if ($("btn-llm-refresh")) {
+    $("btn-llm-refresh").onclick = async () => {
+      const ep = ($("llm-endpoint-input") && $("llm-endpoint-input").value.trim()) || null;
+      await refreshLlmStatusPill(true, ep);
+      populateLlmModalControls();
+    };
+  }
+
   // Boot onto Coach Porygon VGC Cyber-Tactical Command Hub
   (async function init() {
     const res = await fetch("/api/state");
     state.app = await res.json();
+    state.activeRegulation = state.app.active_regulation || "reg_md";
+    state.showdownNicknames = state.app.showdown_nicknames || "";
+    state.llmStatus = state.app.llm_status || null;
+    state.llmEndpoint = state.app.llm_endpoint || (state.llmStatus && state.llmStatus.configured_endpoint) || "";
+    state.llmModel = state.app.llm_model || (state.llmStatus && state.llmStatus.configured_model) || "";
+    state.llmAutoComment = state.app.llm_auto_comment !== false;
+    state.activeTeamRosterId = state.app.active_team_roster_id || "";
+    state.trainingProgress = state.app.training_progress || null;
+    syncBrandSubLabel();
+    renderLlmStatusPill();
+    if ($("llm-status-pill")) {
+      $("llm-status-pill").onclick = () => openLlmModal();
+    }
+    refreshLlmStatusPill();
+    if ($("global-regulation-select")) {
+      $("global-regulation-select").value = state.activeRegulation;
+      $("global-regulation-select").onchange = async (e) => {
+        const regVal = e.target.value || "reg_md";
+        state.activeRegulation = regVal;
+        state.catalogOptions = null;
+        syncBrandSubLabel();
+        applyAllTranslations();
+        await fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ active_regulation: regVal }),
+        });
+        await ensureCatalogOptionsLoaded(true);
+        if (state.t2Inference) {
+          renderClampedSpPanel();
+        }
+        renderCoachQaContextAndStarters();
+        if (state.activeStep === "team-analyzer") {
+          runTeamAnalyzer();
+        }
+      };
+    }
+    if ($("setup-my-nicknames")) {
+      $("setup-my-nicknames").value = state.showdownNicknames;
+      $("setup-my-nicknames").onchange = async (e) => {
+        const nickVal = e.target.value || "";
+        state.showdownNicknames = nickVal;
+        await fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ showdown_nicknames: nickVal }),
+        });
+        if (state.pendingPovPayload) {
+          const ctx = state.pendingPovPayload;
+          hideBo1PovPicker();
+          if (ctx.mode === "bo1_cts") {
+            await handleBo1ReplayInput(ctx.raw_input, ctx.filename, false, null);
+          } else if (ctx.replays) {
+            await handleBo3ReplayFiles(ctx.replays, false, null);
+          }
+        }
+      };
+    }
     const prefix = state.app.device_type === "cuda" ? "CUDA" : "CPU";
     const hw = state.app.hardware_topology || {};
+    const shortDev = String(state.app.device || "CPU")
+      .replace(/^NVIDIA GeForce\s+/i, "")
+      .replace(/\s+Laptop GPU$/i, "")
+      .trim();
     const hwSuffix =
       hw.physical_cores && hw.logical_threads
         ? ` · ${hw.physical_cores}C/${hw.logical_threads}T`
         : "";
-    $("hw-badge").textContent = `${prefix}: ${state.app.device}${hwSuffix}`;
-    if (hw.available_ram_mb) {
-      $("hw-badge").title = `Cores: ${hw.physical_cores}C/${hw.logical_threads}T · RAM Libre: ${(hw.available_ram_mb / 1024).toFixed(1)} GB / ${(hw.total_ram_mb / 1024).toFixed(1)} GB · Max CPU Workers: ${hw.lead_cpu_parallel_workers}`;
-    }
+    $("hw-badge").textContent = `${prefix} · ${shortDev}`;
+    $("hw-badge").title = hw.available_ram_mb
+      ? `${prefix}: ${state.app.device}${hwSuffix} · RAM: ${(hw.available_ram_mb / 1024).toFixed(1)} / ${(hw.total_ram_mb / 1024).toFixed(1)} GB · Workers: ${hw.lead_cpu_parallel_workers}`
+      : `${prefix}: ${state.app.device}${hwSuffix}`;
     if ($("home-hw-pill")) {
-      $("home-hw-pill").textContent = `${prefix} · ${state.app.device}${hwSuffix}`;
+      $("home-hw-pill").textContent = `${prefix} · ${shortDev}${hwSuffix}`;
     }
     if ($("home-db-pill")) {
       const nRosters = (state.app.rosters || []).length;
-      $("home-db-pill").textContent = `DuckDB · ${nRosters} OTS Teams`;
+      $("home-db-pill").textContent =
+        state.lang === "es" ? `DuckDB · ${nRosters} Equipos` : `DuckDB · ${nRosters} Teams`;
     }
     renderSavedTeamsList("t1");
     renderSavedTeamsList("t2");

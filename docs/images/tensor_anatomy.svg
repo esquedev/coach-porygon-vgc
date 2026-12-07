@@ -43,12 +43,12 @@
   <rect x="44" y="252" width="288" height="58" rx="6" fill="#131f37" stroke="#1e2d4d"/>
   <text x="54" y="272" class="lbl">20..25 · Mega Locks &amp; Hazards</text>
   <text x="54" y="292" class="dim">trainer_1 / trainer_2 Mega Used · Toxic Spikes</text>
-  <text x="54" y="304" class="dim">Zero Terastallization slots (forbidden in Reg M-C)</text>
+  <text x="54" y="304" class="dim">Zero Terastallization slots (forbidden in Champions)</text>
 
   <!-- Tensor P -->
   <rect x="370" y="78" width="380" height="248" rx="12" fill="#0d1526" stroke="#f43f5e" stroke-width="1.6"/>
   <text x="386" y="104" class="cardTitle" fill="#fda4af">2. Roster Tensor (P)</text>
-  <text x="386" y="124" class="shape">[Strats_1, Strats_2, K, 8, 96]</text>
+  <text x="386" y="124" class="shape">[Strats_1, Strats_2, K, 8, 98]</text>
   <text x="386" y="142" class="dim">Slots 0–3: trainer_1 (Active A/B + Bench 1/2) | Slots 4–7: trainer_2</text>
 
   <rect x="386" y="152" width="170" height="40" rx="6" fill="#131f37" stroke="#1e2d4d"/>
@@ -64,11 +64,11 @@
   <text x="396" y="232" class="dim">Item/Ability IDs, Mega Stat Swap</text>
 
   <rect x="564" y="198" width="170" height="44" rx="6" fill="#2b1224" stroke="#facc15" stroke-width="1.3"/>
-  <text x="574" y="216" class="lbl" fill="#fef08a">88..95 · 2-Turn State ★</text>
-  <text x="574" y="232" class="dim" fill="#fde047">STOMPING · FAILED · ENCORE</text>
+  <text x="574" y="216" class="lbl" fill="#fef08a">88..97 · 2-Turn &amp; Guard</text>
+  <text x="574" y="232" class="dim" fill="#fde047">STOMPING · ENCORE · SUB</text>
 
   <rect x="386" y="250" width="348" height="60" rx="6" fill="#131f37" stroke="#1e2d4d"/>
-  <text x="396" y="270" class="lbl">NEW Persistent 2-Turn Tracking (MON_DIM 88 → 96)</text>
+  <text x="396" y="270" class="lbl">Persistent 2-Turn &amp; Guard Tracking (MON_DIM = 98)</text>
   <text x="396" y="287" class="dim">Tracks Stomping Tantrum 2× prime, Metronome/Fury Cutter streaks,</text>
   <text x="396" y="301" class="dim">Recharge, Charging, Encore locks &amp; Disguise across 2-Ply Rollouts</text>
 

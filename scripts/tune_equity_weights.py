@@ -19,7 +19,6 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import sys
 from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np

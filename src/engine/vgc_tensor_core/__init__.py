@@ -3,7 +3,7 @@
 Coach Porygon VGC — Programmatic Showdown Tensor Core (`src/engine/vgc_tensor_core`)
 ====================================================================================
 
-Exports the canonical `trainer_1`/`trainer_2` tensor schema (`FieldIdx[26]`, `MonIdx[96]`,
+Exports the canonical `trainer_1`/`trainer_2` tensor schema (`FieldIdx[26]`, `MonIdx[98]`,
 `MoveIdx[60]`), bilinear lookup tables, on-the-fly DuckDB `ShowdownTensorCompiler`,
 `LogicalConstraintEngine` (`26x26` action pruner), `rng_engine` (Dual-Draw Spinning-Wheel
 + Counter-Based Hash Scrambling), 8-pillar `victory_equity`, and the 5-Phase
@@ -12,7 +12,6 @@ Exports the canonical `trainer_1`/`trainer_2` tensor schema (`FieldIdx[26]`, `Mo
 
 from .attack_cascade import (
     AttackCascadeResult,
-    CARTRIDGE_ROLLS,
     execute_attack_cascade,
 )
 from .compiler import (
@@ -132,6 +131,15 @@ from .telemetry_formatter import (
     format_monte_carlo_damage_matrix,
     format_pre_attack_barrier_table,
 )
+from .turn_fidelity import (
+    ObservedSlotPostState,
+    ObservedTurnOutcome,
+    SlotFidelityAudit,
+    TurnFidelityConfig,
+    TurnFidelityReport,
+    aggregate_match_fidelity,
+    evaluate_turn_fidelity,
+)
 from .victory_equity import (
     DEFAULT_TUNED_WEIGHTS_PATH,
     EQUITY_ENGINE_VERSION,
@@ -153,7 +161,6 @@ __all__ = [
     "CANONICAL_TYPES",
     "CANONICAL_WEATHERS",
     "CARTRIDGE_16_ROLLS",
-    "CARTRIDGE_ROLLS",
     "CATEGORY_TO_IDX",
     "CHOICE_BASE_ALLY_START",
     "CHOICE_BASE_OPP_A_START",
@@ -216,11 +223,14 @@ __all__ = [
     "TargetType",
     "TeamManifest",
     "TurnCheckpoint",
+    "TurnFidelityConfig",
+    "TurnFidelityReport",
     "TurnSimulationStatistics",
     "VgcTensorStateMachine",
     "VictoryEquityBreakdown",
     "VictoryEquityWeights",
     "WEATHER_TO_IDX",
+    "aggregate_match_fidelity",
     "aggregate_simulation_statistics_torch",
     "apply_switch_permutation",
     "build_bilinear_lookup_tables",
@@ -233,6 +243,10 @@ __all__ = [
     "compute_victory_equity_torch",
     "counter_uniform_0_100_numpy",
     "counter_uniform_0_100_torch",
+    "evaluate_turn_fidelity",
+    "ObservedSlotPostState",
+    "ObservedTurnOutcome",
+    "SlotFidelityAudit",
     "execute_attack_cascade",
     "execute_barrier1_switches",
     "execute_barrier2_mega_evolution",

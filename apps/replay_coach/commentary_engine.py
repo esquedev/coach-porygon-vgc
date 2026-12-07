@@ -471,7 +471,6 @@ def generate_deterministic_commentary(
     # -------------------------------------------------------------------------
     if isinstance(equity_breakdown, dict):
         top_drivers = equity_breakdown.get("top_drivers") or []
-        prof_key = f"{lg}_{st}"
         driver_strs: List[str] = []
         mode_is_delta = False
         for drv in top_drivers[:3]:

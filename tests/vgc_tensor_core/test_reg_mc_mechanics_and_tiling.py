@@ -32,7 +32,6 @@ from engine.terminology import (
 from engine.vgc_tensor_core import (
     AbilityID,
     CHOICE_SWITCH_BENCH1,
-    CHOICE_SWITCH_BENCH2,
     FieldIdx,
     ItemID,
     LogicalConstraintEngine,
@@ -61,8 +60,8 @@ class TestRegMCMechanicsAndTiling(unittest.TestCase):
         cls.state_machine = VgcTensorStateMachine(backend="torch", device="cpu")
 
     def test_01_standalone_decoupling_and_schema_dimensions(self) -> None:
-        """Verify vgc_tensor_core has zero imports from engine.inference and uses 96/60 dims."""
-        self.assertEqual(MON_DIM, 96)
+        """Verify vgc_tensor_core has zero imports from engine.inference and uses 98/60 dims."""
+        self.assertEqual(MON_DIM, 98)
         self.assertEqual(MOVE_DIM, 60)
 
         core_dir = SRC_DIR / "engine" / "vgc_tensor_core"
@@ -845,7 +844,7 @@ class TestRegMCMechanicsAndTiling(unittest.TestCase):
         - Leaf Guard (Sun status immunity) & Hydration (Rain EoT status cure)
         """
         from engine.vgc_tensor_core.phases_pre_attack import W_CLEAR, W_RAIN, W_SAND, W_SNOW, W_SUN
-        from engine.vgc_tensor_core.schema_and_tables import STATUS_TO_IDX, TYPE_TO_IDX
+        from engine.vgc_tensor_core.schema_and_tables import TYPE_TO_IDX
 
         def _set_weather(F_base: torch.Tensor, w_code: int) -> torch.Tensor:
             F = F_base.clone()

@@ -21,13 +21,30 @@ Strictly uses `trainer_1` / `trainer_2` naming conventions.
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import ctypes
 from dataclasses import dataclass, field
+import itertools
 import os
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, TypeVar
+
+_SB_WORKER_TLS = threading.local()
+
+
+def get_current_superbatch_cpu_label(default: str = "CPU-LP1") -> str:
+    """Return the `CPU-LP1..CPU-LP6` label bound to the current SuperBatch worker thread."""
+    return str(getattr(_SB_WORKER_TLS, "label", default) or default)
+
+
+def get_current_superbatch_cpu_slot(default: int = 0) -> int:
+    """Return the zero-based `0..5` worker slot bound to the current SuperBatch worker thread."""
+    try:
+        return int(getattr(_SB_WORKER_TLS, "slot_idx", default))
+    except Exception:
+        return int(default)
 
 ComputeMode = Literal["auto", "gpu_only", "cpu_parallel"]
 
@@ -644,3 +661,260 @@ class HybridTurnScheduler:
             execution_counts=execution_counts,
         )
         return results, stats
+
+
+T_Item = TypeVar("T_Item")
+R_Out = TypeVar("R_Out")
+
+
+@dataclass(frozen=True)
+class HybridPipelineConfig:
+    """Locked configuration for the unified 9-item GPU Super-Batch + 6-CPU Async LP/LQRE pipeline."""
+
+    max_superbatch_cells: int = 9
+    cpu_lp_workers: int = 6
+    max_inflight_batches: int = 2
+    oom_min_cells: int = 1
+
+
+@dataclass
+class HybridSuperbatchStats:
+    """Telemetry summary from `HybridSuperbatchExecutor.execute(...)`."""
+
+    gpu_batches: int
+    max_batch_size: int
+    cpu_workers: int
+    oom_splits: int
+    total_items: int
+    overlapped_cpu_solves: int
+    elapsed_s: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "gpu_batches": int(self.gpu_batches),
+            "max_batch_size": int(self.max_batch_size),
+            "cpu_workers": int(self.cpu_workers),
+            "oom_splits": int(self.oom_splits),
+            "total_items": int(self.total_items),
+            "overlapped_cpu_solves": int(self.overlapped_cpu_solves),
+            "elapsed_s": round(float(self.elapsed_s), 3),
+        }
+
+
+def _is_cuda_oom_error(exc: BaseException) -> bool:
+    """Return True if `exc` represents a CUDA/VRAM Out-of-Memory exception."""
+    msg = str(exc or "").lower()
+    if "out of memory" in msg or "cuda error: out of memory" in msg:
+        return True
+    return exc.__class__.__name__ == "OutOfMemoryError"
+
+
+def halve_superbatch_on_oom(
+    items: Sequence[T_Item],
+    runner: Callable[[Sequence[T_Item]], Sequence[R_Out]],
+    max_cells: int = 9,
+    oom_min_cells: int = 1,
+    on_oom_split: Optional[Callable[[int, int], None]] = None,
+) -> Tuple[List[R_Out], int]:
+    """Execute `items` in chunks of at most `max_cells`, recursively halving any chunk on CUDA OOM."""
+    seq = list(items)
+    if not seq:
+        return [], 0
+
+    limit = max(1, int(max_cells))
+    min_limit = max(1, int(oom_min_cells))
+    outputs: List[R_Out] = []
+    oom_splits = 0
+
+    def _run_recursive(sub: Sequence[T_Item]) -> List[R_Out]:
+        nonlocal oom_splits
+        try:
+            res = list(runner(sub))
+            return res
+        except RuntimeError as exc:
+            if not _is_cuda_oom_error(exc) or len(sub) <= min_limit:
+                raise
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+            half = max(1, len(sub) // 2)
+            oom_splits += 1
+            if on_oom_split is not None:
+                try:
+                    on_oom_split(len(sub), half)
+                except Exception:
+                    pass
+            left_res = _run_recursive(sub[:half])
+            right_res = _run_recursive(sub[half:])
+            return left_res + right_res
+
+    for start in range(0, len(seq), limit):
+        chunk = seq[start : start + limit]
+        outputs.extend(_run_recursive(chunk))
+
+    return outputs, oom_splits
+
+
+class HybridSuperbatchExecutor:
+    """Producer-consumer pipeline: GPU super-batches (`<= 9`) feeding an async `<= 6` CPU queue."""
+
+    def __init__(self, config: Optional[HybridPipelineConfig] = None) -> None:
+        self.config = config or HybridPipelineConfig()
+
+    def execute(
+        self,
+        items: Sequence[T_Item],
+        gpu_batch_runner: Callable[[Sequence[T_Item]], Sequence[Any]],
+        cpu_post_runner: Callable[[Any], R_Out],
+        on_item_done: Optional[Callable[[R_Out], None]] = None,
+        on_item_error: Optional[Callable[[int, Exception], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        executor: Optional[Any] = None,
+        on_oom_split: Optional[Callable[[int, int], None]] = None,
+        progressive_item_submit: bool = False,
+    ) -> Tuple[List[R_Out], HybridSuperbatchStats]:
+        """Run Stage-1 GPU super-batches overlapped with async Stage-2 CPU post-processing."""
+        t0 = time.perf_counter()
+        seq = list(items)
+        n_items = len(seq)
+        if n_items == 0:
+            return [], HybridSuperbatchStats(
+                gpu_batches=0,
+                max_batch_size=0,
+                cpu_workers=min(int(self.config.cpu_lp_workers), max(1, int(os.cpu_count() or 6))),
+                oom_splits=0,
+                total_items=0,
+                overlapped_cpu_solves=0,
+                elapsed_s=0.0,
+            )
+
+        cpu_workers = max(1, min(int(self.config.cpu_lp_workers), max(1, int(os.cpu_count() or 6))))
+        batch_cap = max(1, int(self.config.max_superbatch_cells))
+        max_inflight = max(cpu_workers, cpu_workers * max(1, int(self.config.max_inflight_batches)))
+
+        slot_counter = itertools.count(1)
+        slot_lock = threading.Lock()
+
+        def _init_cpu_lp_worker() -> None:
+            with slot_lock:
+                slot = next(slot_counter)
+            slot_wrapped = ((slot - 1) % cpu_workers) + 1
+            _SB_WORKER_TLS.label = f"CPU-LP{slot_wrapped}"
+            _SB_WORKER_TLS.slot_idx = slot_wrapped - 1
+
+        owns_executor = executor is None
+        pool = (
+            ThreadPoolExecutor(
+                max_workers=cpu_workers,
+                thread_name_prefix="porygon-sb-cpu",
+                initializer=_init_cpu_lp_worker,
+            )
+            if owns_executor
+            else executor
+        )
+
+        results_by_idx: Dict[int, R_Out] = {}
+        pending: Dict[Future, int] = {}
+        gpu_batches = 0
+        max_batch_size = 0
+        total_oom_splits = 0
+        overlapped_cpu_solves = 0
+        cur_batch_cap = batch_cap
+
+        def _drain_completed(block_until_below: int = 0) -> None:
+            while pending and (len(pending) >= block_until_below or block_until_below == 0):
+                done_set, _ = wait(list(pending.keys()), return_when=FIRST_COMPLETED)
+                for fut in done_set:
+                    idx = pending.pop(fut)
+                    try:
+                        out = fut.result()
+                        results_by_idx[idx] = out
+                        if on_item_done is not None:
+                            on_item_done(out)
+                    except Exception as exc:
+                        if on_item_error is not None:
+                            on_item_error(idx, exc)
+                        else:
+                            raise
+                if block_until_below > 0 and len(pending) < block_until_below:
+                    break
+
+        try:
+            cursor = 0
+            while cursor < n_items:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                chunk = seq[cursor : cursor + cur_batch_cap]
+                max_batch_size = max(max_batch_size, len(chunk))
+                gpu_batches += 1
+
+                def _track_oom(old_sz: int, new_sz: int) -> None:
+                    nonlocal cur_batch_cap
+                    cur_batch_cap = max(1, min(cur_batch_cap, int(new_sz)))
+                    if on_oom_split is not None:
+                        on_oom_split(old_sz, new_sz)
+
+                if progressive_item_submit:
+                    # Stream each completed Stage-1 GPU item immediately into the 6-CPU async LP pool
+                    # so GPU↔CPU producer-consumer overlap activates even on single-superbatch (<=9) games.
+                    for offset, single_item in enumerate(chunk):
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        if any(not f.done() for f in pending):
+                            overlapped_cpu_solves += 1
+                        stage1_outputs, oom_cnt = halve_superbatch_on_oom(
+                            [single_item],
+                            gpu_batch_runner,
+                            max_cells=1,
+                            oom_min_cells=1,
+                            on_oom_split=_track_oom,
+                        )
+                        total_oom_splits += oom_cnt
+                        for stage1_payload in stage1_outputs:
+                            g_idx = cursor + offset
+                            fut = pool.submit(cpu_post_runner, stage1_payload)
+                            pending[fut] = g_idx
+                            if len(pending) >= max_inflight:
+                                _drain_completed(block_until_below=max_inflight)
+                else:
+                    if any(not f.done() for f in pending):
+                        overlapped_cpu_solves += 1
+
+                    stage1_outputs, oom_cnt = halve_superbatch_on_oom(
+                        chunk,
+                        gpu_batch_runner,
+                        max_cells=len(chunk),
+                        oom_min_cells=self.config.oom_min_cells,
+                        on_oom_split=_track_oom,
+                    )
+                    total_oom_splits += oom_cnt
+
+                    for offset, stage1_payload in enumerate(stage1_outputs):
+                        g_idx = cursor + offset
+                        fut = pool.submit(cpu_post_runner, stage1_payload)
+                        pending[fut] = g_idx
+                        if len(pending) >= max_inflight:
+                            _drain_completed(block_until_below=max_inflight)
+
+                cursor += len(chunk)
+
+            _drain_completed(block_until_below=0)
+        finally:
+            if owns_executor:
+                pool.shutdown(wait=True)
+
+        ordered = [results_by_idx[i] for i in sorted(results_by_idx.keys())]
+        stats = HybridSuperbatchStats(
+            gpu_batches=gpu_batches,
+            max_batch_size=max_batch_size,
+            cpu_workers=cpu_workers,
+            oom_splits=total_oom_splits,
+            total_items=n_items,
+            overlapped_cpu_solves=overlapped_cpu_solves,
+            elapsed_s=time.perf_counter() - t0,
+        )
+        return ordered, stats

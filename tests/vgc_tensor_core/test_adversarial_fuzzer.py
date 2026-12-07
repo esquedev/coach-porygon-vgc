@@ -34,14 +34,12 @@ from engine.vgc_tensor_core.schema_and_tables import (
     FIELD_DIM,
     FieldIdx,
     HAS_TORCH,
-    ItemID,
     MON_DIM,
     MOVE_DIM,
     MOVES_PER_MON,
     MonIdx,
     MoveIdx,
     ROSTER_SLOTS,
-    build_bilinear_lookup_tables,
 )
 from engine.vgc_tensor_core.state_machine import VgcTensorStateMachine
 from engine.vgc_tensor_core.telemetry_formatter import format_cuda_device_header

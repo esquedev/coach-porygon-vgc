@@ -1,0 +1,122 @@
+name: Rebuild Vendored Smogon Champions Calc Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Branch, tag, or commit SHA on smogon/damage-calc"
+        required: true
+        default: "master"
+        type: string
+      commit_to_branch:
+        description: "Commit updated bundle & BUILD_META.json directly to this branch"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-smogon-calc:
+    name: Build Vendored Champions JS Bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20 & esbuild
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install esbuild globally
+        run: npm install -g esbuild
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install V8 validator & runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install mini-racer duckdb numpy
+
+      - name: Compile tree-shaken smogon_calc_champions.js
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          if [[ ! "$UPSTREAM_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$UPSTREAM_REF" == -* ]]; then
+            echo "Invalid upstream_ref: $UPSTREAM_REF" >&2
+            exit 1
+          fi
+          python scripts/build_smogon_calc.py --upstream-ref "$UPSTREAM_REF"
+
+      - name: Smoke-test rebuilt bundle in V8 sandbox
+        env:
+          PYTHONPATH: src:.
+        run: |
+          python - <<'EOF'
+          from engine.damage_calc.bridge import (
+              CalcFieldSpec,
+              CalcMoveSpec,
+              CalcPokemonSpec,
+              DamageCalcRequest,
+              get_champions_calc,
+          )
+          calc = get_champions_calc()
+          res = calc.calculate_one(
+              DamageCalcRequest(
+                  attacker=CalcPokemonSpec(species='Charizard-Mega-Y', ability='Drought', nature='Timid', sp={'spa': 32, 'spe': 32}),
+                  defender=CalcPokemonSpec(species='Incineroar', nature='Careful', sp={'hp': 32, 'spd': 20}),
+                  move=CalcMoveSpec(name='Heat Wave'),
+                  field=CalcFieldSpec(game_type='Doubles'),
+              )
+          )
+          assert res.ok and len(res.rolls_16) == 16 and res.max_damage > 0, res
+          print('Smoke test passed:', calc.get_build_metadata())
+          EOF
+
+      - name: Upload compiled calc bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smogon-calc-champions-bundle
+          path: |
+            src/engine/damage_calc/vendor/smogon_calc_champions.js
+            src/engine/damage_calc/vendor/BUILD_META.json
+            src/engine/damage_calc/vendor/LICENSE.smogon-damage-calc
+
+  commit-smogon-calc:
+    name: Commit Rebuilt Champions Bundle (Optional)
+    needs: build-smogon-calc
+    if: inputs.commit_to_branch == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download compiled calc bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: smogon-calc-champions-bundle
+          path: src/engine/damage_calc/vendor
+
+      - name: Commit updated bundle to branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/engine/damage_calc/vendor/smogon_calc_champions.js src/engine/damage_calc/vendor/BUILD_META.json src/engine/damage_calc/vendor/LICENSE.smogon-damage-calc
+          if git diff --cached --quiet; then
+            echo "No changes to vendored calc bundle."
+          else
+            git commit -m "chore(calc): rebuild vendored @smogon/calc Champions bundle"
+            git push
+          fi

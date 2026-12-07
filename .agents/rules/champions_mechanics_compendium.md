@@ -1,4 +1,4 @@
-# Pokémon Champions — Regulation M-C Mechanics Compendium
+# Pokémon Champions — Regulation M-C & M-D Mechanics Compendium
 **Path:** `.agents/rules/champions_mechanics_compendium.md`
 **Role:** Canonical source of truth for tactical reasoning, math invariants, and synergistic validations.
 
@@ -117,3 +117,11 @@ All modifiers apply sequentially with `n / 4096` scaling and strict integer trun
   - **Control Setup:** `Protect`/`Detect`, and `Substitute` are context-setting actions that change the other side's decision space while preserving momentum for the user.
   - **Setup Integrity:** Setup actions must always be evaluated with turn order, priority, screens, weather, and target immunity rules in the same calculation chain; a setup that appears “safe” may fail if it is invalidated by prior field state or a priority interrupt.
 - **Decision Rule:** If a move creates a persistent battle-state change (weather, terrain, hazard, team speed, screen, or stat momentum), it must be treated as a “setting” and evaluated as part of the full tactical tree, not as a standalone event.
+
+## 6. Regulation M-D Additions (Source of Truth)
+- **Newly Legal Reg M-D Items:** `Choice Band` (`1.5×` Atk, choice-locked), `Choice Specs` (`1.5×` SpA, choice-locked), `Assault Vest` (`1.5×` SpD, blocks Status moves), `Weakness Policy` (`+2 Atk/+2 SpA` on super-effective hit, consumed), `Flame Orb` (Burn end of turn), `Toxic Orb` (Toxic Poison end of turn), `Adrenaline Orb` (`+1 Spe` on `Intimidate`, consumed), `Mirror Herb`, and Mega Stones `Heatranite`, `Latiasite`, `Latiosite`, `Tatsugirinite`.
+- **Newly Legal Reg M-D Abilities & Signatures:**
+  - **Commander (`Tatsugiri` + `Dondozo`):** Dondozo receives `+2` Atk/Def/SpA/SpD/Spe omniboost, Tatsugiri enters untargetable `COMMANDING` state (immune to spread damage; single-target foe moves redirect to Dondozo) and `Order Up` grants `+1` Atk (`Curly`), `+1` Def (`Droopy`), or `+1` Spe (`Stretchy`).
+  - **Special Order (`Tatsugiri-Mega`):** `+1` SpA entry boost across Curly/Droopy/Stretchy Mega formes.
+  - **Offensive/Stat Triggers:** `Transistor` (`1.3×` Electric), `Dragon's Maw` (`1.5×` Dragon), `Costar` (copies ally stat stages on entry), `Download` (`+1` Atk or SpA vs lower foe defense), `Water Compaction` (`+2` Def on Water hit), `Storm Drain` (redirects Water, `+1` SpA), `Toxic Boost` (Champions `2.0×` physical BP while poisoned), `Water Veil` (Burn immunity), `Slow Start` (`0.5×` Atk/Spe while active `< 5` turns).
+  - **HP-Scaled & Control Signatures:** `Dragon Energy` (`BP = 150 × cur_hp / max_hp`), `Thunder Cage`, `Magma Storm`, `Luster Purge`, `Mist Ball`, `Crush Grip`.

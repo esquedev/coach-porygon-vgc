@@ -14,8 +14,6 @@ import json
 from pathlib import Path
 import threading
 
-import pytest
-
 from apps.replay_coach.server import ReplayCoachAppState, make_handler
 from engine.solver.lead_matchup_solver import LeadMatchupConfig, LeadMatchupSolver
 
